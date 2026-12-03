@@ -111,5 +111,103 @@ crawl:
         assertEquals(1, parsed.imageUrls.size)
         assertEquals("https://static.syosetu.com/images/sword.png", parsed.imageUrls[0])
     }
+
+    private val alphapolisLikeYaml = """
+metadata:
+  id: "alphapolis_test"
+  name: "アルファポリス風テスト"
+  version: "1.0.0"
+  domain_pattern: "^https?://www\\.alphapolis\\.co\\.jp/novel/\\d+/\\d+/?$"
+
+index:
+  title: "h1.title"
+  author: ".author a"
+  episodes:
+    container: ".episode"
+    title: "a .title, .title"
+    url: "a @href"
+    locked: ".rental-icon, .locked"
+    locked_text: "レンタル|有料"
+    locked_reason: "有料（レンタル）のためダウンロードできません"
+
+episode:
+  title: "h2.episode-title"
+  content: "#novelBoby"
+  locked_selector: ".novel-rental-box"
+  locked_text: "レンタルして読む|有料エピソード"
+  locked_message: "有料（レンタル）のためダウンロードできません"
+""".trimIndent()
+
+    @Test
+    fun testParseIndex_detectsLockedEpisodesBySelectorAndText() = runBlocking {
+        val adapter = YamlJsoupAdapter(alphapolisLikeYaml)
+        val html = """
+            <html><body>
+              <h1 class="title">レンタル混在テスト小説</h1>
+              <div class="author"><a>テスト著者</a></div>
+              <div class="episode"><a href="/novel/1/2/episode/101"><span class="title">第1話 無料話</span></a></div>
+              <div class="episode"><a href="/novel/1/2/episode/102"><span class="rental-icon">🔒</span><span class="title">第2話 有料レンタル話</span></a></div>
+              <div class="episode locked"><span class="title">第3話 書籍化非公開話（レンタル）</span></div>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = adapter.parseIndex(html, "https://www.alphapolis.co.jp/novel/1/2")
+        assertEquals(3, parsed.episodes.size)
+
+        assertFalse(parsed.episodes[0].isLocked)
+        assertNull(parsed.episodes[0].lockReason)
+
+        assertTrue(parsed.episodes[1].isLocked)
+        assertEquals("有料（レンタル）のためダウンロードできません", parsed.episodes[1].lockReason)
+        assertEquals("https://www.alphapolis.co.jp/novel/1/2/episode/102", parsed.episodes[1].url)
+
+        assertTrue(parsed.episodes[2].isLocked)
+        assertTrue(parsed.episodes[2].url.contains("#locked-"))
+    }
+
+    @Test
+    fun testParseEpisode_detectsLockedBySelector() = runBlocking {
+        val adapter = YamlJsoupAdapter(alphapolisLikeYaml)
+        val html = """
+            <html><body>
+              <h2 class="episode-title">第2話 有料レンタル話</h2>
+              <div class="novel-rental-box">このエピソードはチケットでレンタルして読めます。</div>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = adapter.parseEpisode(html, "https://www.alphapolis.co.jp/novel/1/2/episode/102")
+        assertTrue(parsed.isLocked)
+        assertEquals("有料（レンタル）のためダウンロードできません", parsed.lockReason)
+        assertEquals("", parsed.contentHtml)
+    }
+
+    @Test
+    fun testParseEpisode_detectsLockedByTextWhenContentMissing() = runBlocking {
+        val adapter = YamlJsoupAdapter(alphapolisLikeYaml)
+        val html = """
+            <html><body>
+              <h2 class="episode-title">第2話 有料レンタル話</h2>
+              <div class="notice">この話はレンタルして読む必要があります。</div>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = adapter.parseEpisode(html, "https://www.alphapolis.co.jp/novel/1/2/episode/102")
+        assertTrue(parsed.isLocked)
+        assertEquals("有料（レンタル）のためダウンロードできません", parsed.lockReason)
+    }
+
+    @Test(expected = EpisodeContentNotFoundException::class)
+    fun testParseEpisode_throwsWhenExplicitContentSelectorMissing() = runBlocking {
+        val adapter = YamlJsoupAdapter(alphapolisLikeYaml)
+        val html = """
+            <html><body>
+              <header>サイトメニュー</header>
+              <div class="unexpected-page">一時的なメンテナンス中です</div>
+            </body></html>
+        """.trimIndent()
+
+        adapter.parseEpisode(html, "https://www.alphapolis.co.jp/novel/1/2/episode/999")
+        Unit
+    }
 }
 

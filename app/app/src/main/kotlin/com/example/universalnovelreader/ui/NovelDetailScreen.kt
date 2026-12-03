@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
@@ -40,14 +41,17 @@ fun NovelDetailScreen(
     var showRecacheAllDialog by remember { mutableStateOf(false) }
 
     val displayEpisodes = if (isAscending) episodes else episodes.reversed()
+    val lockedEpisodeCount = remember(episodes) { episodes.count { it.isLocked } }
 
-    // 続きを読む対象の話を特定（前回読んだ話、または最初の未読話、なければ第1話）
+    // 続きを読む対象の話を特定（前回読んだ話、または最初の未読・閲覧可能話、なければ第1話）
     val resumeEpisode: Episode? = remember(novel, episodes) {
         val lastReadId = novel?.lastReadEpisodeId
         if (lastReadId != null) {
             episodes.firstOrNull { it.id == lastReadId }
         } else {
-            episodes.firstOrNull { !it.isRead } ?: episodes.firstOrNull()
+            episodes.firstOrNull { !it.isRead && !it.isLocked }
+                ?: episodes.firstOrNull { !it.isLocked }
+                ?: episodes.firstOrNull()
         }
     }
 
@@ -120,7 +124,7 @@ fun NovelDetailScreen(
             }
 
             novel?.let { n ->
-                // アダプター未登録時の案内カード
+                // アダプター未登録時の案内カード（保留中）
                 if (adapter == null) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -132,23 +136,60 @@ fun NovelDetailScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("サイト定義が登録されていません", fontWeight = FontWeight.Bold)
+                                Text("未対応サイト（保留中）", fontWeight = FontWeight.Bold)
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                "このドメイン（${n.topUrl}）に対応するサイト定義（YAML/JS）がありません。定義を追加すると目次と本文が取得できます。",
+                                "このURL（${n.topUrl}）に対応するサイト定義（YAML/JS）がありません。定義を追加してから目次を更新すると取得できます。",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { viewModel.navigateTo(Screen.AdapterStudio) },
+                                    onClick = { viewModel.navigateTo(Screen.AdapterMarket) },
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                ) {
+                                    Icon(Icons.Default.Storefront, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("マーケットで探す")
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.navigateTo(Screen.AdapterStudio) }
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("定義を作成・追加")
+                                    Text("定義を作成")
                                 }
+                            }
+                        }
+                    }
+                } else if (n.siteAdapterId == null) {
+                    // 保留登録後にサイト定義が追加された場合の昇格案内カード
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("対応するサイト定義が見つかりました", fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                "「${adapter!!.name}」を使ってタイトル・作者・目次を取得できます。",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                enabled = !isLoading,
+                                onClick = { viewModel.refreshNovelIndex(n) }
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("今すぐ目次を取得")
                             }
                         }
                     }
@@ -218,11 +259,20 @@ fun NovelDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "全 ${episodes.size} 話",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column {
+                        Text(
+                            text = "全 ${episodes.size} 話",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (lockedEpisodeCount > 0) {
+                            Text(
+                                text = "うち有料・閲覧制限 ${lockedEpisodeCount} 話（ダウンロード対象外）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    }
                     IconButton(onClick = { isAscending = !isAscending }) {
                         Icon(
                             Icons.AutoMirrored.Filled.Sort,
@@ -270,10 +320,15 @@ fun NovelDetailScreen(
                         showRecacheAllDialog = false
                         targetNovel?.let { n ->
                             viewModel.forceRecacheAllEpisodes(n) { res ->
-                                val msg = if (res.stoppedReason != null) {
-                                    "${res.succeededCount}/${res.totalCount}話を再キャッシュ（${res.stoppedReason}）"
+                                val skippedNote = if (res.skippedLockedCount > 0) {
+                                    " / 有料・制限${res.skippedLockedCount}話をスキップ"
                                 } else {
-                                    "全 ${res.succeededCount}/${res.totalCount} 話を強制再キャッシュしました"
+                                    ""
+                                }
+                                val msg = if (res.stoppedReason != null) {
+                                    "${res.succeededCount}/${res.totalCount}話を再キャッシュ$skippedNote（${res.stoppedReason}）"
+                                } else {
+                                    "全 ${res.succeededCount}/${res.totalCount} 話を強制再キャッシュしました$skippedNote"
                                 }
                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             }
@@ -314,9 +369,18 @@ fun EpisodeItem(
             Text(
                 text = "${episode.episodeIndex}. ${episode.title}",
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (!episode.isRead) FontWeight.Bold else FontWeight.Normal
+                fontWeight = if (!episode.isRead && !episode.isLocked) FontWeight.Bold else FontWeight.Normal,
+                color = if (episode.isLocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
             )
-            if (episode.updatedAtSite != null) {
+            if (episode.isLocked) {
+                Text(
+                    text = episode.lockReason ?: "有料または閲覧制限のためダウンロードできません",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (episode.updatedAtSite != null) {
                 Text(
                     text = "更新: ${episode.updatedAtSite}",
                     style = MaterialTheme.typography.bodySmall,
@@ -326,23 +390,48 @@ fun EpisodeItem(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // キャッシュ済みバッジ
-            if (episode.cachedAt != null) {
-                Icon(
-                    Icons.Default.DownloadDone,
-                    contentDescription = "キャッシュ済み",
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-            }
-            // 既読状態
-            if (episode.isRead) {
-                Text(
-                    text = "既読",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline
-                )
+            if (episode.isLocked) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = "有料・閲覧制限",
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "有料/制限",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            } else {
+                // キャッシュ済みバッジ
+                if (episode.cachedAt != null) {
+                    Icon(
+                        Icons.Default.DownloadDone,
+                        contentDescription = "キャッシュ済み",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                // 既読状態
+                if (episode.isRead) {
+                    Text(
+                        text = "既読",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
             }
         }
     }

@@ -12,7 +12,69 @@ import kotlinx.coroutines.withContext
 import java.util.regex.Pattern
 
 class NovelRepository(context: Context) {
-    private val dbHelper = DatabaseHelper(context)
+    private val appContext = context.applicationContext
+    @Volatile
+    private var dbHelper = DatabaseHelper(appContext)
+
+    /**
+     * バックアップ作成前に WAL ジャーナルをメイン DB ファイルへフラッシュする。
+     */
+    suspend fun checkpointDatabase() = withContext(Dispatchers.IO) {
+        try {
+            val db = dbHelper.writableDatabase
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
+                cursor.moveToFirst()
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    /**
+     * バックアップ復元前に DB 接続を安全にクローズする。
+     */
+    suspend fun closeDatabase() = withContext(Dispatchers.IO) {
+        dbHelper.close()
+    }
+
+    /**
+     * バックアップ復元後に DB ヘルパーを再生成し、スキーマ互換性を確認する。
+     */
+    suspend fun reopenDatabase() = withContext(Dispatchers.IO) {
+        dbHelper.close()
+        dbHelper = DatabaseHelper(appContext)
+        // 読み書きオープンして必要に応じて onUpgrade を走らせる
+        dbHelper.writableDatabase
+    }
+
+    /**
+     * バックアップ用メタ情報カウントを取得する。
+     */
+    suspend fun getDatabaseCounts(): Triple<Int, Int, Int> = withContext(Dispatchers.IO) {
+        val db = dbHelper.readableDatabase
+        fun count(table: String): Int {
+            db.rawQuery("SELECT COUNT(*) FROM $table", null).use { c ->
+                return if (c.moveToFirst()) c.getInt(0) else 0
+            }
+        }
+        Triple(
+            count(DatabaseHelper.TABLE_NOVELS),
+            count(DatabaseHelper.TABLE_EPISODES),
+            count(DatabaseHelper.TABLE_SITE_ADAPTERS)
+        )
+    }
+
+    /**
+     * 全エピソードのキャッシュ済みフラグをクリアする（キャッシュ無しバックアップ復元時／全キャッシュ削除時用）。
+     */
+    suspend fun clearAllEpisodeCacheMetadata() = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val values = ContentValues().apply {
+            putNull("cached_at")
+            putNull("cache_file_path")
+        }
+        db.update(DatabaseHelper.TABLE_EPISODES, values, null, null)
+    }
 
     // --- Site Adapters ---
 
@@ -204,6 +266,17 @@ class NovelRepository(context: Context) {
         }
     }
 
+    /**
+     * 末尾スラッシュや大文字小文字の違いを吸収して既存小説を検索する。
+     */
+    suspend fun findNovelByNormalizedUrl(url: String): Novel? = withContext(Dispatchers.IO) {
+        getNovelByUrl(url)?.let { return@withContext it }
+        val targetKey = com.example.universalnovelreader.data.csv.UrlNormalizer.canonicalKey(url)
+        getAllNovels().firstOrNull { existing ->
+            com.example.universalnovelreader.data.csv.UrlNormalizer.canonicalKey(existing.topUrl) == targetKey
+        }
+    }
+
     suspend fun insertNovel(novel: Novel): Long = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
@@ -292,6 +365,8 @@ class NovelRepository(context: Context) {
             if (episode.cachedAt != null) put("cached_at", episode.cachedAt)
             if (episode.cacheFilePath != null) put("cache_file_path", episode.cacheFilePath)
             if (episode.updatedAtSite != null) put("updated_at_site", episode.updatedAtSite)
+            put("is_locked", if (episode.isLocked) 1 else 0)
+            if (episode.lockReason != null) put("lock_reason", episode.lockReason) else putNull("lock_reason")
         }
         db.insertWithOnConflict(
             DatabaseHelper.TABLE_EPISODES,
@@ -315,6 +390,19 @@ class NovelRepository(context: Context) {
         val values = ContentValues().apply {
             put("cached_at", cachedAt)
             put("cache_file_path", cachePath)
+            put("is_locked", 0)
+            putNull("lock_reason")
+        }
+        db.update(DatabaseHelper.TABLE_EPISODES, values, "id = ?", arrayOf(episodeId.toString()))
+    }
+
+    suspend fun markEpisodeLocked(episodeId: Long, reason: String): Int = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val values = ContentValues().apply {
+            put("is_locked", 1)
+            put("lock_reason", reason)
+            putNull("cached_at")
+            putNull("cache_file_path")
         }
         db.update(DatabaseHelper.TABLE_EPISODES, values, "id = ?", arrayOf(episodeId.toString()))
     }
@@ -376,6 +464,8 @@ class NovelRepository(context: Context) {
         cachedAt = c.getString(c.getColumnIndexOrThrow("cached_at")),
         cacheFilePath = c.getString(c.getColumnIndexOrThrow("cache_file_path")),
         updatedAtSite = c.getString(c.getColumnIndexOrThrow("updated_at_site")),
+        isLocked = c.getColumnIndex("is_locked").let { idx -> idx >= 0 && c.getInt(idx) == 1 },
+        lockReason = c.getColumnIndex("lock_reason").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null },
         createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
     )
 }

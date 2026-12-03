@@ -3,6 +3,7 @@ package com.example.universalnovelreader.core.parser
 import android.content.Context
 import com.example.universalnovelreader.core.network.HttpStatusException
 import com.example.universalnovelreader.core.network.NativeHttpClient
+import com.example.universalnovelreader.data.csv.UrlNormalizer
 import com.example.universalnovelreader.data.db.NovelRepository
 import com.example.universalnovelreader.data.model.Episode
 import com.example.universalnovelreader.data.model.EpisodeCacheData
@@ -21,7 +22,8 @@ import java.util.Locale
 data class RecacheAllResult(
     val succeededCount: Int,
     val totalCount: Int,
-    val stoppedReason: String? = null
+    val stoppedReason: String? = null,
+    val skippedLockedCount: Int = 0
 )
 
 data class AdapterTestResult(
@@ -34,6 +36,21 @@ data class AdapterTestResult(
     val firstEpisodeTitle: String? = null,
     val firstEpisodePreview: String? = null,
     val firstEpisodeLength: Int = 0
+)
+
+enum class UrlRegistrationStatus {
+    SYNCED,
+    ALREADY_EXISTS,
+    PENDING_UNSUPPORTED,
+    SYNC_FAILED
+}
+
+data class UrlRegistrationResult(
+    val status: UrlRegistrationStatus,
+    val novel: Novel? = null,
+    val normalizedUrl: String,
+    val errorMessage: String? = null,
+    val performedNetworkRequest: Boolean = false
 )
 
 class SiteAdapterManager(
@@ -49,6 +66,89 @@ class SiteAdapterManager(
      */
     suspend fun getAdapterForUrl(url: String): SiteAdapter? {
         return repository.findAdapterForUrl(url)
+    }
+
+    /**
+     * 通常URL登録・共有インテント・URLリストインポートの統一エントリポイント。
+     * - 既存登録済み（対応済み）: ALREADY_EXISTS
+     * - 既存登録済み（未対応保留）かつ現在アダプターあり: 目次同期して昇格 (SYNCED / SYNC_FAILED)
+     * - 未登録かつアダプターあり: 目次同期して登録 (SYNCED / SYNC_FAILED)
+     * - 未登録かつアダプターなし: 未対応（保留）として本棚へ仮登録 (PENDING_UNSUPPORTED)
+     */
+    suspend fun registerOrSyncUrl(rawUrl: String): UrlRegistrationResult = withContext(Dispatchers.IO) {
+        val cleanedUrl = UrlNormalizer.cleanUrl(rawUrl)
+            ?: return@withContext UrlRegistrationResult(
+                status = UrlRegistrationStatus.SYNC_FAILED,
+                normalizedUrl = rawUrl.trim(),
+                errorMessage = "有効なURLではありません"
+            )
+
+        val existing = repository.findNovelByNormalizedUrl(cleanedUrl)
+        if (existing != null) {
+            if (existing.siteAdapterId == null) {
+                val adapterNow = getAdapterForUrl(existing.topUrl)
+                if (adapterNow != null) {
+                    val syncRes = syncNovelIndex(existing.topUrl)
+                    return@withContext if (syncRes.isSuccess) {
+                        UrlRegistrationResult(
+                            status = UrlRegistrationStatus.SYNCED,
+                            novel = syncRes.getOrNull(),
+                            normalizedUrl = existing.topUrl,
+                            performedNetworkRequest = true
+                        )
+                    } else {
+                        UrlRegistrationResult(
+                            status = UrlRegistrationStatus.SYNC_FAILED,
+                            novel = existing,
+                            normalizedUrl = existing.topUrl,
+                            errorMessage = syncRes.exceptionOrNull()?.message ?: "目次同期に失敗しました",
+                            performedNetworkRequest = true
+                        )
+                    }
+                }
+            }
+            return@withContext UrlRegistrationResult(
+                status = UrlRegistrationStatus.ALREADY_EXISTS,
+                novel = existing,
+                normalizedUrl = existing.topUrl
+            )
+        }
+
+        val adapter = getAdapterForUrl(cleanedUrl)
+        if (adapter == null) {
+            repository.insertNovel(
+                Novel(
+                    siteAdapterId = null,
+                    title = UrlNormalizer.buildPendingTitle(cleanedUrl),
+                    author = "",
+                    synopsis = "",
+                    topUrl = cleanedUrl
+                )
+            )
+            val saved = repository.findNovelByNormalizedUrl(cleanedUrl)
+            return@withContext UrlRegistrationResult(
+                status = UrlRegistrationStatus.PENDING_UNSUPPORTED,
+                novel = saved,
+                normalizedUrl = cleanedUrl
+            )
+        }
+
+        val syncRes = syncNovelIndex(cleanedUrl)
+        if (syncRes.isSuccess) {
+            UrlRegistrationResult(
+                status = UrlRegistrationStatus.SYNCED,
+                novel = syncRes.getOrNull(),
+                normalizedUrl = cleanedUrl,
+                performedNetworkRequest = true
+            )
+        } else {
+            UrlRegistrationResult(
+                status = UrlRegistrationStatus.SYNC_FAILED,
+                normalizedUrl = cleanedUrl,
+                errorMessage = syncRes.exceptionOrNull()?.message ?: "目次同期に失敗しました",
+                performedNetworkRequest = true
+            )
+        }
     }
 
     /**
@@ -94,7 +194,7 @@ class SiteAdapterManager(
                 val parsedIndex = finalIndex.copy(episodes = allEpisodes)
 
                 // 小説情報の取得または登録
-                var novel = repository.getNovelByUrl(topUrl)
+                var novel = repository.findNovelByNormalizedUrl(topUrl)
                 val novelId: Long
                 val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
@@ -132,14 +232,18 @@ class SiteAdapterManager(
                         episodeIndex = epSummary.episodeIndex,
                         chapterTitle = epSummary.chapter ?: existing.chapterTitle,
                         title = epSummary.title,
-                        updatedAtSite = epSummary.updatedAt ?: existing.updatedAtSite
+                        updatedAtSite = epSummary.updatedAt ?: existing.updatedAtSite,
+                        isLocked = epSummary.isLocked,
+                        lockReason = epSummary.lockReason
                     ) ?: Episode(
                         novelId = novelId,
                         episodeIndex = epSummary.episodeIndex,
                         chapterTitle = epSummary.chapter,
                         title = epSummary.title,
                         url = epSummary.url,
-                        updatedAtSite = epSummary.updatedAt
+                        updatedAtSite = epSummary.updatedAt,
+                        isLocked = epSummary.isLocked,
+                        lockReason = epSummary.lockReason
                     )
                     repository.insertOrUpdateEpisode(episode)
                 }
@@ -149,7 +253,7 @@ class SiteAdapterManager(
                 // JavaScript形式アダプターの実行
                 val jsResult = scriptEngine.executeIndexScript(topUrl, adapter.content)
                 if (jsResult.isSuccess) {
-                    val novel = repository.getNovelByUrl(topUrl)
+                    val novel = repository.findNovelByNormalizedUrl(topUrl)
                         ?: return@withContext Result.failure(IllegalStateException("Novel saved by script could not be found"))
                     Result.success(novel)
                 } else {
@@ -171,6 +275,16 @@ class SiteAdapterManager(
         forceRefresh: Boolean = false
     ): Result<EpisodeCacheData> = withContext(Dispatchers.IO) {
         try {
+            // 0. すでに有料・閲覧制限と判明している場合（強制再確認時以外はネットワーク通信しない）
+            if (!forceRefresh && episode.isLocked) {
+                return@withContext Result.failure(
+                    EpisodeLockedException(
+                        reason = episode.lockReason ?: DEFAULT_EPISODE_LOCK_REASON,
+                        sourceUrl = episode.url
+                    )
+                )
+            }
+
             // 1. すでにキャッシュがあるか確認（強制再キャッシュ時はスキップ）
             if (!forceRefresh) {
                 val cached = cacheManager.getEpisode(novelId, episode.episodeIndex)
@@ -220,7 +334,7 @@ class SiteAdapterManager(
     ): RecacheAllResult = withContext(Dispatchers.IO) {
         val episodes = repository.getEpisodesForNovel(novelId)
         if (episodes.isEmpty()) {
-            return@withContext RecacheAllResult(0, 0, "エピソードがありません")
+            return@withContext RecacheAllResult(0, 0, stoppedReason = "エピソードがありません")
         }
 
         val firstAdapter = getAdapterForUrl(episodes.first().url)
@@ -231,10 +345,15 @@ class SiteAdapterManager(
         }
 
         var succeeded = 0
+        var skippedLocked = 0
         var consecutiveErrors = 0
         var stoppedReason: String? = null
 
         for ((idx, ep) in episodes.withIndex()) {
+            if (ep.isLocked) {
+                skippedLocked++
+                continue
+            }
             onProgress(idx + 1, episodes.size, ep.title)
             val res = getEpisodeContent(novelId, ep, forceRefresh = true)
             if (res.isSuccess) {
@@ -242,6 +361,11 @@ class SiteAdapterManager(
                 consecutiveErrors = 0
             } else {
                 val ex = res.exceptionOrNull()
+                if (ex is EpisodeLockedException) {
+                    skippedLocked++
+                    consecutiveErrors = 0
+                    continue
+                }
                 if (ex is HttpStatusException && ex.isRateLimitOrOverloaded()) {
                     stoppedReason = "サーバー応答 (${ex.statusCode}) のため安全のため中断しました"
                     break
@@ -260,6 +384,7 @@ class SiteAdapterManager(
         RecacheAllResult(
             succeededCount = succeeded,
             totalCount = episodes.size,
+            skippedLockedCount = skippedLocked,
             stoppedReason = stoppedReason
         )
     }
@@ -271,6 +396,13 @@ class SiteAdapterManager(
     ): EpisodeCacheData {
         val html = httpClient.getHtml(episode.url, yamlAdapter.customHeaders)
         val parsedEp = yamlAdapter.parseEpisode(html, episode.url)
+
+        if (parsedEp.isLocked) {
+            val reason = parsedEp.lockReason ?: DEFAULT_EPISODE_LOCK_REASON
+            cacheManager.deleteEpisodeCache(novelId, episode.episodeIndex)
+            repository.markEpisodeLocked(episode.id, reason)
+            throw EpisodeLockedException(reason, episode.url)
+        }
 
         // 挿絵画像のキャッシュ処理
         var processedContentHtml = parsedEp.contentHtml
@@ -333,28 +465,47 @@ class SiteAdapterManager(
                 var firstEpTitle: String? = null
                 var firstEpPreview: String? = null
                 var firstEpLen = 0
-                val firstEp = parsedIndex.episodes.firstOrNull()
+                val firstEp = parsedIndex.episodes.firstOrNull { !it.isLocked } ?: parsedIndex.episodes.firstOrNull()
                 if (firstEp != null) {
-                    try {
-                        val epHtml = httpClient.getHtml(firstEp.url, yamlAdapter.customHeaders)
-                        val parsedEp = yamlAdapter.parseEpisode(epHtml, firstEp.url)
-                        firstEpTitle = parsedEp.title.ifBlank { firstEp.title }
-                        val plain = org.jsoup.Jsoup.parse(parsedEp.contentHtml).text().trim()
-                        firstEpLen = plain.length
-                        firstEpPreview = if (plain.length > 140) plain.take(140) + "…" else plain
-                    } catch (e: Exception) {
+                    if (firstEp.isLocked) {
                         firstEpTitle = firstEp.title
-                        firstEpPreview = "本文取得エラー: ${e.message}"
+                        firstEpPreview = "🔒 ${firstEp.lockReason ?: DEFAULT_EPISODE_LOCK_REASON}"
+                    } else {
+                        try {
+                            val epHtml = httpClient.getHtml(firstEp.url, yamlAdapter.customHeaders)
+                            val parsedEp = yamlAdapter.parseEpisode(epHtml, firstEp.url)
+                            firstEpTitle = parsedEp.title.ifBlank { firstEp.title }
+                            if (parsedEp.isLocked) {
+                                firstEpPreview = "🔒 ${parsedEp.lockReason ?: DEFAULT_EPISODE_LOCK_REASON}"
+                            } else {
+                                val plain = org.jsoup.Jsoup.parse(parsedEp.contentHtml).text().trim()
+                                firstEpLen = plain.length
+                                firstEpPreview = if (plain.length > 140) plain.take(140) + "…" else plain
+                            }
+                        } catch (e: Exception) {
+                            firstEpTitle = firstEp.title
+                            firstEpPreview = "本文取得エラー: ${e.message}"
+                        }
                     }
+                }
+
+                val lockedCount = parsedIndex.episodes.count { it.isLocked }
+                val summaryMsg = if (lockedCount > 0) {
+                    "パース成功（うち有料・制限 ${lockedCount}話）"
+                } else {
+                    "パース成功"
                 }
 
                 AdapterTestResult(
                     success = true,
-                    message = "パース成功",
+                    message = summaryMsg,
                     novelTitle = parsedIndex.title,
                     author = parsedIndex.author,
                     episodeCount = parsedIndex.episodes.size,
-                    sampleEpisodes = parsedIndex.episodes.take(3).map { "${it.episodeIndex}. ${it.title}" },
+                    sampleEpisodes = parsedIndex.episodes.take(3).map {
+                        val lockTag = if (it.isLocked) " 🔒" else ""
+                        "${it.episodeIndex}. ${it.title}$lockTag"
+                    },
                     firstEpisodeTitle = firstEpTitle,
                     firstEpisodePreview = firstEpPreview,
                     firstEpisodeLength = firstEpLen

@@ -2,6 +2,7 @@ package com.example.universalnovelreader
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -10,12 +11,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.lifecycleScope
+import com.example.universalnovelreader.core.parser.UrlRegistrationStatus
 import com.example.universalnovelreader.ui.ReaderViewModel
 import com.example.universalnovelreader.ui.Screen
 import com.example.universalnovelreader.ui.theme.UniversalNovelReaderTheme
 import com.example.universalnovelreader.worker.NovelSyncWorker
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ReaderViewModel by viewModels()
@@ -73,13 +73,26 @@ class MainActivity : ComponentActivity() {
         val match = urlRegex.find(rawText) ?: return
         val targetUrl = match.value.trim()
 
-        viewModel.registerNovelFromUrl(targetUrl) { success ->
-            if (success) {
-                lifecycleScope.launch {
-                    val novel = viewModel.repository.getNovelByUrl(targetUrl)
-                    if (novel != null) {
-                        viewModel.navigateTo(Screen.NovelDetail(novel.id))
-                    }
+        viewModel.registerNovelFromUrl(targetUrl) { result ->
+            when (result.status) {
+                UrlRegistrationStatus.SYNCED,
+                UrlRegistrationStatus.ALREADY_EXISTS -> {
+                    result.novel?.let { viewModel.navigateTo(Screen.NovelDetail(it.id)) }
+                }
+                UrlRegistrationStatus.PENDING_UNSUPPORTED -> {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "未対応サイトのため「保留」として本棚に追加しました",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    result.novel?.let { viewModel.navigateTo(Screen.NovelDetail(it.id)) }
+                }
+                UrlRegistrationStatus.SYNC_FAILED -> {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "登録に失敗しました: ${result.errorMessage ?: "不明なエラー"}",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }

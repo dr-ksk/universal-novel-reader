@@ -13,7 +13,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
 
     companion object {
         const val DATABASE_NAME = "universal_novel_reader.db"
-        const val DATABASE_VERSION = 9
+        const val DATABASE_VERSION = 10
 
         const val TABLE_SITE_ADAPTERS = "site_adapters"
         const val TABLE_READER_SETTINGS = "reader_settings"
@@ -87,6 +87,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 cached_at DATETIME,
                 cache_file_path TEXT,
                 updated_at_site TEXT,
+                is_locked INTEGER DEFAULT 0,
+                lock_reason TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(novel_id) REFERENCES $TABLE_NOVELS(id) ON DELETE CASCADE
             )
@@ -127,6 +129,19 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
             }
             db.update(TABLE_SITE_ADAPTERS, syosetuValues, "adapter_id = ? AND is_builtin = 1", arrayOf("syosetu_standard"))
             upsertBuiltinKakuyomuAdapter(db)
+        }
+        if (oldVersion < 10) {
+            // 有料・閲覧制限エピソード用のロック状態カラムを追加
+            try {
+                db.execSQL("ALTER TABLE $TABLE_EPISODES ADD COLUMN is_locked INTEGER DEFAULT 0")
+            } catch (_: Exception) {
+                // 既に存在する場合
+            }
+            try {
+                db.execSQL("ALTER TABLE $TABLE_EPISODES ADD COLUMN lock_reason TEXT")
+            } catch (_: Exception) {
+                // 既に存在する場合
+            }
         }
     }
 

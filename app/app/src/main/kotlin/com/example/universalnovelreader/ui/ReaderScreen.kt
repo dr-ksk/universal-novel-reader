@@ -1,6 +1,8 @@
 package com.example.universalnovelreader.ui
 
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
@@ -23,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -45,6 +48,9 @@ fun ReaderScreen(
     var currentEpIndex by remember { mutableStateOf(initialEpisodeIndex) }
     var currentEpisode by remember { mutableStateOf<Episode?>(null) }
     var currentData by remember { mutableStateOf<EpisodeCacheData?>(null) }
+    var isEpisodeLoading by remember { mutableStateOf(true) }
+    var lockedState by remember { mutableStateOf<EpisodeLoadResult.Locked?>(null) }
+    var errorState by remember { mutableStateOf<EpisodeLoadResult.Error?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var isForceReloading by remember { mutableStateOf(false) }
@@ -75,9 +81,27 @@ fun ReaderScreen(
             return@LaunchedEffect
         }
         android.util.Log.d("ReaderScreen", "Loading episode content for ep: ${ep.title}, url: ${ep.url}")
-        val data = viewModel.getEpisodeContent(novelId, ep)
-        android.util.Log.d("ReaderScreen", "Loaded episode data: title=${data?.episodeTitle}, contentLen=${data?.contentHtml?.length}")
-        currentData = data
+        isEpisodeLoading = true
+        lockedState = null
+        errorState = null
+        when (val result = viewModel.loadEpisodeContent(novelId, ep)) {
+            is EpisodeLoadResult.Content -> {
+                currentData = result.data
+                lockedState = null
+                errorState = null
+            }
+            is EpisodeLoadResult.Locked -> {
+                currentData = null
+                lockedState = result
+                errorState = null
+            }
+            is EpisodeLoadResult.Error -> {
+                currentData = null
+                lockedState = null
+                errorState = result
+            }
+        }
+        isEpisodeLoading = false
     }
 
     // データまたはWebViewの準備完了時に確実に本文を反映
@@ -143,14 +167,28 @@ fun ReaderScreen(
                                 val ep = currentEpisode ?: return@IconButton
                                 scope.launch {
                                     isForceReloading = true
-                                    val refreshed = viewModel.getEpisodeContent(novelId, ep, forceRefresh = true)
+                                    val refreshed = viewModel.loadEpisodeContent(novelId, ep, forceRefresh = true)
                                     isForceReloading = false
-                                    if (refreshed != null) {
-                                        currentData = refreshed
-                                        reloadCounter++
-                                        Toast.makeText(context, "この話を強制再キャッシュしました", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(context, "再キャッシュに失敗しました", Toast.LENGTH_SHORT).show()
+                                    when (refreshed) {
+                                        is EpisodeLoadResult.Content -> {
+                                            currentData = refreshed.data
+                                            lockedState = null
+                                            errorState = null
+                                            reloadCounter++
+                                            Toast.makeText(context, "この話を強制再キャッシュしました", Toast.LENGTH_SHORT).show()
+                                        }
+                                        is EpisodeLoadResult.Locked -> {
+                                            currentData = null
+                                            lockedState = refreshed
+                                            errorState = null
+                                            Toast.makeText(context, "有料・閲覧制限のため取得できませんでした", Toast.LENGTH_LONG).show()
+                                        }
+                                        is EpisodeLoadResult.Error -> {
+                                            currentData = null
+                                            lockedState = null
+                                            errorState = refreshed
+                                            Toast.makeText(context, "再キャッシュに失敗しました: ${refreshed.message}", Toast.LENGTH_LONG).show()
+                                        }
                                     }
                                 }
                             }
@@ -306,6 +344,131 @@ fun ReaderScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // 読み込み中インジケーター
+            if (isEpisodeLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.7f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+
+            // 有料・閲覧制限エピソード専用案内画面
+            lockedState?.let { locked ->
+                val openUrl = locked.url.substringBefore("#locked-")
+                EpisodeUnavailableOverlay(
+                    isLocked = true,
+                    episodeTitle = currentEpisode?.let { "第${it.episodeIndex}話: ${it.title}" } ?: "",
+                    headline = "有料・閲覧制限のためダウンロードできません",
+                    detailMessage = locked.reason,
+                    canGoPrev = currentEpIndex > 1,
+                    canGoNext = currentEpIndex < episodes.size,
+                    isRetrying = isForceReloading,
+                    onBackgroundTap = { showMenu = !showMenu },
+                    onOpenInBrowser = {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openUrl)))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "ブラウザを開けませんでした: ${e.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRetry = {
+                        val ep = currentEpisode ?: return@EpisodeUnavailableOverlay
+                        scope.launch {
+                            isForceReloading = true
+                            when (val res = viewModel.loadEpisodeContent(novelId, ep, forceRefresh = true)) {
+                                is EpisodeLoadResult.Content -> {
+                                    currentData = res.data
+                                    lockedState = null
+                                    errorState = null
+                                    reloadCounter++
+                                    Toast.makeText(context, "本文を取得しました", Toast.LENGTH_SHORT).show()
+                                }
+                                is EpisodeLoadResult.Locked -> {
+                                    lockedState = res
+                                    Toast.makeText(context, "引き続き有料・閲覧制限のため取得できません", Toast.LENGTH_SHORT).show()
+                                }
+                                is EpisodeLoadResult.Error -> {
+                                    lockedState = null
+                                    errorState = res
+                                }
+                            }
+                            isForceReloading = false
+                        }
+                    },
+                    onPrev = {
+                        if (currentEpIndex > 1) {
+                            lastSlideDir = -1
+                            currentEpIndex--
+                        }
+                    },
+                    onNext = {
+                        if (currentEpIndex < episodes.size) {
+                            lastSlideDir = 1
+                            currentEpIndex++
+                        }
+                    }
+                )
+            }
+
+            // 本文取得エラー時の案内画面（空白画面防止）
+            errorState?.let { err ->
+                EpisodeUnavailableOverlay(
+                    isLocked = false,
+                    episodeTitle = currentEpisode?.let { "第${it.episodeIndex}話: ${it.title}" } ?: "",
+                    headline = "本文をダウンロードできませんでした",
+                    detailMessage = err.message,
+                    canGoPrev = currentEpIndex > 1,
+                    canGoNext = currentEpIndex < episodes.size,
+                    isRetrying = isForceReloading,
+                    onBackgroundTap = { showMenu = !showMenu },
+                    onOpenInBrowser = {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(err.url)))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "ブラウザを開けませんでした: ${e.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRetry = {
+                        val ep = currentEpisode ?: return@EpisodeUnavailableOverlay
+                        scope.launch {
+                            isForceReloading = true
+                            when (val res = viewModel.loadEpisodeContent(novelId, ep, forceRefresh = true)) {
+                                is EpisodeLoadResult.Content -> {
+                                    currentData = res.data
+                                    lockedState = null
+                                    errorState = null
+                                    reloadCounter++
+                                }
+                                is EpisodeLoadResult.Locked -> {
+                                    errorState = null
+                                    lockedState = res
+                                }
+                                is EpisodeLoadResult.Error -> {
+                                    errorState = res
+                                }
+                            }
+                            isForceReloading = false
+                        }
+                    },
+                    onPrev = {
+                        if (currentEpIndex > 1) {
+                            lastSlideDir = -1
+                            currentEpIndex--
+                        }
+                    },
+                    onNext = {
+                        if (currentEpIndex < episodes.size) {
+                            lastSlideDir = 1
+                            currentEpIndex++
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -904,4 +1067,119 @@ private fun getTextColorForTheme(theme: String): String = when (theme) {
     "dark" -> "#dddddd"
     "black" -> "#cccccc"
     else -> "#2c2a29"
+}
+
+@Composable
+private fun EpisodeUnavailableOverlay(
+    isLocked: Boolean,
+    episodeTitle: String,
+    headline: String,
+    detailMessage: String,
+    canGoPrev: Boolean,
+    canGoNext: Boolean,
+    isRetrying: Boolean,
+    onBackgroundTap: () -> Unit,
+    onOpenInBrowser: () -> Unit,
+    onRetry: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(onClick = onBackgroundTap)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = if (isLocked) {
+                    MaterialTheme.colorScheme.surfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.errorContainer
+                }
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = if (isLocked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(44.dp)
+                )
+
+                if (episodeTitle.isNotBlank()) {
+                    Text(
+                        text = episodeTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = detailMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = onOpenInBrowser,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("ブラウザで公式ページを開く")
+                }
+
+                OutlinedButton(
+                    onClick = onRetry,
+                    enabled = !isRetrying,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isRetrying) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("確認中...")
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isLocked) "無料開放を再確認する" else "再試行する")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(onClick = onPrev, enabled = canGoPrev) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = null)
+                        Text("前の話")
+                    }
+                    TextButton(onClick = onNext, enabled = canGoNext) {
+                        Text("次の話")
+                        Icon(Icons.Default.ChevronRight, contentDescription = null)
+                    }
+                }
+            }
+        }
+    }
 }

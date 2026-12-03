@@ -53,9 +53,19 @@ class NovelSyncWorker(
         return try {
             val novels = repository.getAllNovels()
             val updatedList = mutableListOf<UpdatedNovelInfo>()
+            var checkedCount = 0
+            var pendingUnsupportedCount = 0
             var errorCount = 0
 
             for ((index, novel) in novels.withIndex()) {
+                val adapter = adapterManager.getAdapterForUrl(novel.topUrl)
+                if (adapter == null) {
+                    // 未対応（保留）作品はエラー扱いせず静かにスキップ
+                    pendingUnsupportedCount++
+                    continue
+                }
+
+                checkedCount++
                 val beforeCount = novel.lastEpisodeIndex
                 val res = adapterManager.syncNovelIndex(novel.topUrl)
                 if (res.isSuccess) {
@@ -83,11 +93,14 @@ class NovelSyncWorker(
             val now = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date())
             val totalAdded = updatedList.sumOf { it.addedEpisodes }
             val summary = buildString {
-                append("${novels.size}作品を確認")
+                append("${checkedCount}作品を確認")
                 if (totalAdded > 0) {
                     append("・新着${totalAdded}話 (${updatedList.size}作品)")
                 } else {
                     append("・新着なし")
+                }
+                if (pendingUnsupportedCount > 0) {
+                    append("・未対応保留${pendingUnsupportedCount}件")
                 }
                 if (errorCount > 0) {
                     append("・失敗${errorCount}件")

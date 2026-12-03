@@ -1,12 +1,17 @@
 package com.example.universalnovelreader.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.universalnovelreader.core.network.NativeHttpClient
 import com.example.universalnovelreader.core.parser.AdapterTestResult
+import com.example.universalnovelreader.core.parser.EpisodeLockedException
 import com.example.universalnovelreader.core.parser.RecacheAllResult
 import com.example.universalnovelreader.core.parser.SiteAdapterManager
+import com.example.universalnovelreader.core.parser.UrlRegistrationResult
+import com.example.universalnovelreader.data.backup.BackupManifest
+import com.example.universalnovelreader.data.backup.FullBackupManager
 import com.example.universalnovelreader.data.catalog.AdapterCatalogClient
 import com.example.universalnovelreader.data.catalog.AdapterPackage
 import com.example.universalnovelreader.data.catalog.CustomCatalogSource
@@ -29,6 +34,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
+sealed class EpisodeLoadResult {
+    data class Content(val data: EpisodeCacheData) : EpisodeLoadResult()
+    data class Locked(val reason: String, val url: String) : EpisodeLoadResult()
+    data class Error(val message: String, val url: String) : EpisodeLoadResult()
+}
+
 sealed class Screen {
     object Bookshelf : Screen()
     data class NovelDetail(val novelId: Long) : Screen()
@@ -45,6 +56,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     val cacheManager = CacheManager(application)
     val httpClient = NativeHttpClient()
     val csvSyncManager = CsvSyncManager(application, repository)
+    val fullBackupManager = FullBackupManager(application, repository)
     val adapterManager = SiteAdapterManager(application, repository, cacheManager, httpClient)
     val catalogClient = AdapterCatalogClient(application, httpClient)
 
@@ -157,22 +169,126 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * URLから小説を直接登録（目次をパース）
+     * URLから小説を直接登録（対応サイトは目次同期、未対応サイトは保留として仮登録）
      */
-    fun registerNovelFromUrl(url: String, onComplete: ((Boolean) -> Unit)? = null) {
+    fun registerNovelFromUrl(url: String, onComplete: ((UrlRegistrationResult) -> Unit)? = null) {
         viewModelScope.launch {
             isLoading.value = true
-            statusMessage.value = "目次情報を取得中..."
-            val result = adapterManager.syncNovelIndex(url)
+            statusMessage.value = "URLを確認・目次情報を取得中..."
+            val result = adapterManager.registerOrSyncUrl(url)
+            loadBookshelf()
             isLoading.value = false
             statusMessage.value = null
+            onComplete?.invoke(result)
+        }
+    }
 
-            if (result.isSuccess) {
+    /**
+     * 本棚のURL一覧のみ (.txt) を SAF 保存先 URI へエクスポート
+     */
+    fun exportUrlList(targetUri: Uri, onComplete: (Result<Int>) -> Unit) {
+        viewModelScope.launch {
+            isLoading.value = true
+            statusMessage.value = "URLリストを書き出し中..."
+            val result = csvSyncManager.exportUrlListToUri(targetUri)
+            isLoading.value = false
+            statusMessage.value = null
+            onComplete(result)
+        }
+    }
+
+    /**
+     * URLリスト / CSV テキストから差分取り込みと自動目次同期を実行
+     */
+    fun importUrlsFromText(
+        rawText: String,
+        onComplete: (CsvSyncManager.UrlImportSummary) -> Unit
+    ) {
+        viewModelScope.launch {
+            isLoading.value = true
+            statusMessage.value = "URLリストを解析中..."
+            val summary = try {
+                csvSyncManager.importUrlsAndSync(
+                    rawText = rawText,
+                    adapterManager = adapterManager
+                ) { current, total, url ->
+                    statusMessage.value = "取り込み・自動同期中 ($current/$total): $url"
+                }
+            } finally {
                 loadBookshelf()
-                onComplete?.invoke(true)
-            } else {
-                onComplete?.invoke(false)
+                isLoading.value = false
+                statusMessage.value = null
             }
+            onComplete(summary)
+        }
+    }
+
+    /**
+     * フルバックアップ ZIP を SAF 保存先 URI へ作成
+     */
+    fun createFullBackup(
+        targetUri: Uri,
+        includeCache: Boolean,
+        onComplete: (Result<BackupManifest>) -> Unit
+    ) {
+        viewModelScope.launch {
+            isLoading.value = true
+            statusMessage.value = "フルバックアップを準備中..."
+            val result = fullBackupManager.createBackup(
+                targetUri = targetUri,
+                includeCache = includeCache
+            ) { msg ->
+                statusMessage.value = msg
+            }
+            isLoading.value = false
+            statusMessage.value = null
+            onComplete(result)
+        }
+    }
+
+    /**
+     * 復元前確認用にバックアップ ZIP のメタ情報を検査
+     */
+    fun inspectFullBackup(
+        sourceUri: Uri,
+        onComplete: (Result<BackupManifest>) -> Unit
+    ) {
+        viewModelScope.launch {
+            isLoading.value = true
+            statusMessage.value = "バックアップファイルを確認中..."
+            val result = fullBackupManager.inspectBackup(sourceUri)
+            isLoading.value = false
+            statusMessage.value = null
+            onComplete(result)
+        }
+    }
+
+    /**
+     * バックアップ ZIP から完全復元し、アプリ状態を全再読み込み
+     */
+    fun restoreFullBackup(
+        sourceUri: Uri,
+        onComplete: (Result<BackupManifest>) -> Unit
+    ) {
+        viewModelScope.launch {
+            isLoading.value = true
+            statusMessage.value = "バックアップを復元中..."
+            val result = fullBackupManager.restoreBackup(sourceUri) { msg ->
+                statusMessage.value = msg
+            }
+            if (result.isSuccess) {
+                _selectedNovel.value = null
+                _currentEpisodes.value = emptyList()
+                _currentAdapter.value = null
+                loadBookshelf()
+                loadAdapters()
+                loadDefaultReaderSettings()
+                reloadAutoSyncSettings()
+                updateCacheSize()
+            }
+            isLoading.value = false
+            statusMessage.value = null
+            onComplete(result)
         }
     }
 
@@ -198,16 +314,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             isLoading.value = true
             val novelList = repository.getAllNovels()
+            val syncTargets = novelList.filter { adapterManager.getAdapterForUrl(it.topUrl) != null }
             var current = 0
-            for ((idx, novel) in novelList.withIndex()) {
+            for ((idx, novel) in syncTargets.withIndex()) {
                 current++
-                statusMessage.value = "更新チェック中 (${current}/${novelList.size}): ${novel.title}"
+                statusMessage.value = "更新チェック中 (${current}/${syncTargets.size}): ${novel.title}"
                 try {
                     adapterManager.syncNovelIndex(novel.topUrl)
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
-                if (idx < novelList.lastIndex) {
+                if (idx < syncTargets.lastIndex) {
                     delay(1500) // サーバー負荷軽減のため作品間に待機
                 }
             }
@@ -219,18 +336,46 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * エピソード本文の取得（キャッシュ優先、forceRefresh=true で強制再キャッシュ）
+     * 有料・閲覧制限（Locked）およびエラーを型安全に返す。
+     */
+    suspend fun loadEpisodeContent(
+        novelId: Long,
+        episode: Episode,
+        forceRefresh: Boolean = false
+    ): EpisodeLoadResult {
+        val result = adapterManager.getEpisodeContent(novelId, episode, forceRefresh)
+        return result.fold(
+            onSuccess = { data ->
+                if (forceRefresh || episode.isLocked || episode.cachedAt == null) {
+                    _currentEpisodes.value = repository.getEpisodesForNovel(novelId)
+                    updateCacheSize()
+                }
+                EpisodeLoadResult.Content(data)
+            },
+            onFailure = { ex ->
+                if (ex is EpisodeLockedException) {
+                    _currentEpisodes.value = repository.getEpisodesForNovel(novelId)
+                    updateCacheSize()
+                    EpisodeLoadResult.Locked(reason = ex.reason, url = ex.sourceUrl)
+                } else {
+                    EpisodeLoadResult.Error(
+                        message = ex.message ?: "本文の取得に失敗しました",
+                        url = episode.url
+                    )
+                }
+            }
+        )
+    }
+
+    /**
+     * エピソード本文の取得（互換ラッパー）
      */
     suspend fun getEpisodeContent(
         novelId: Long,
         episode: Episode,
         forceRefresh: Boolean = false
     ): EpisodeCacheData? {
-        val result = adapterManager.getEpisodeContent(novelId, episode, forceRefresh)
-        if (forceRefresh && result.isSuccess) {
-            _currentEpisodes.value = repository.getEpisodesForNovel(novelId)
-            updateCacheSize()
-        }
-        return result.getOrNull()
+        return (loadEpisodeContent(novelId, episode, forceRefresh) as? EpisodeLoadResult.Content)?.data
     }
 
     /**
@@ -370,6 +515,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun clearAllCache() {
         viewModelScope.launch {
             cacheManager.clearAllCache()
+            repository.clearAllEpisodeCacheMetadata()
             updateCacheSize()
             _selectedNovel.value?.let { loadNovelDetail(it.id) }
         }

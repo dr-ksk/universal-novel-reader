@@ -10,6 +10,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.universalnovelreader.core.network.NativeHttpClient
+import com.example.universalnovelreader.core.parser.EpisodeLockedException
 import com.example.universalnovelreader.data.db.NovelRepository
 import com.example.universalnovelreader.data.storage.CacheManager
 import kotlinx.coroutines.CoroutineScope
@@ -102,6 +103,12 @@ class ScriptExecutionBridge(
                         cleanup()
                     }
                 },
+                onEpisodeLocked = { lockedUrl, reason ->
+                    if (continuation.isActive) {
+                        continuation.resume(Result.failure(EpisodeLockedException(reason, lockedUrl)))
+                        cleanup()
+                    }
+                },
                 onError = { err ->
                     if (continuation.isActive) {
                         continuation.resume(Result.failure(Exception(err)))
@@ -141,6 +148,7 @@ class ScriptExecutionBridge(
     private fun createHeadlessWebView(
         onIndexSaved: ((String) -> Unit)? = null,
         onEpisodeSaved: ((String) -> Unit)? = null,
+        onEpisodeLocked: ((String, String) -> Unit)? = null,
         onError: ((String) -> Unit)? = null,
         onReady: (WebView) -> Unit
     ) {
@@ -157,6 +165,7 @@ class ScriptExecutionBridge(
             scope = scope,
             onIndexSaved = onIndexSaved,
             onEpisodeSaved = onEpisodeSaved,
+            onEpisodeLocked = onEpisodeLocked,
             onError = onError
         )
         webView.addJavascriptInterface(bridge, "AppBridge")

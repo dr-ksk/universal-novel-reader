@@ -61,6 +61,8 @@ data class Episode(
     val cachedAt: String? = null,
     val cacheFilePath: String? = null,
     val updatedAtSite: String? = null,
+    val isLocked: Boolean = false,
+    val lockReason: String? = null,
     val createdAt: String = ""
 )
 
@@ -85,7 +87,9 @@ data class ParsedEpisodeSummary(
     val url: String,
     val chapter: String? = null,
     val updatedAt: String? = null,
-    val contentHtml: String? = null
+    val contentHtml: String? = null,
+    val isLocked: Boolean = false,
+    val lockReason: String? = null
 )
 
 @Serializable

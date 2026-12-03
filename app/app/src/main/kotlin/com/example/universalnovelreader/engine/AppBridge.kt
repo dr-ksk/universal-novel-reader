@@ -2,6 +2,7 @@ package com.example.universalnovelreader.engine
 
 import android.webkit.JavascriptInterface
 import com.example.universalnovelreader.core.network.NativeHttpClient
+import com.example.universalnovelreader.core.parser.DEFAULT_EPISODE_LOCK_REASON
 import com.example.universalnovelreader.data.db.NovelRepository
 import com.example.universalnovelreader.data.model.Episode
 import com.example.universalnovelreader.data.model.Novel
@@ -21,6 +22,7 @@ class AppBridge(
     private val scope: CoroutineScope,
     private val onIndexSaved: ((topUrl: String) -> Unit)? = null,
     private val onEpisodeSaved: ((episodeUrl: String) -> Unit)? = null,
+    private val onEpisodeLocked: ((episodeUrl: String, reason: String) -> Unit)? = null,
     private val onToggleMenu: (() -> Unit)? = null,
     private val onError: ((error: String) -> Unit)? = null
 ) {
@@ -105,7 +107,7 @@ class AppBridge(
                 val episodesArray = json.getJSONArray("episodes")
 
                 // 小説の登録または更新
-                var novel = repository.getNovelByUrl(topUrl)
+                var novel = repository.findNovelByNormalizedUrl(topUrl)
                 val novelId: Long
                 val adapter = repository.findAdapterForUrl(topUrl)
                 if (novel == null) {
@@ -142,6 +144,9 @@ class AppBridge(
                     val chapter = epObj.optString("chapter").takeIf { it.isNotEmpty() }
                     val updatedAt = epObj.optString("updatedAt").takeIf { it.isNotEmpty() }
                     val contentHtml = epObj.optString("contentHtml").takeIf { it.isNotEmpty() }
+                    val isLocked = epObj.optBoolean("isLocked", false)
+                    val lockReason = epObj.optString("lockReason").takeIf { it.isNotEmpty() }
+                        ?: if (isLocked) DEFAULT_EPISODE_LOCK_REASON else null
 
                     val existingEp = repository.getEpisodeByUrl(epUrl)
                     val epIndex = epObj.optInt("index", i + 1)
@@ -150,14 +155,18 @@ class AppBridge(
                         episodeIndex = epIndex,
                         chapterTitle = chapter ?: existingEp.chapterTitle,
                         title = epTitle,
-                        updatedAtSite = updatedAt ?: existingEp.updatedAtSite
+                        updatedAtSite = updatedAt ?: existingEp.updatedAtSite,
+                        isLocked = isLocked,
+                        lockReason = lockReason
                     ) ?: Episode(
                         novelId = novelId,
                         episodeIndex = epIndex,
                         chapterTitle = chapter,
                         title = epTitle,
                         url = epUrl,
-                        updatedAtSite = updatedAt
+                        updatedAtSite = updatedAt,
+                        isLocked = isLocked,
+                        lockReason = lockReason
                     )
 
                     val insertedId = repository.insertOrUpdateEpisode(episode)
@@ -196,6 +205,14 @@ class AppBridge(
             try {
                 val json = JSONObject(jsonString)
                 val episodeUrl = json.getString("episodeUrl")
+                val isLocked = json.optBoolean("isLocked", false)
+                if (isLocked) {
+                    val reason = json.optString("lockReason").takeIf { it.isNotEmpty() }
+                        ?: DEFAULT_EPISODE_LOCK_REASON
+                    markEpisodeLockedInternal(episodeUrl, reason)
+                    return@launch
+                }
+
                 val episodeTitle = json.getString("episodeTitle")
                 val contentHtml = json.getString("contentHtml")
                 val prevUrl = json.optString("prevUrl").takeIf { it.isNotEmpty() }
@@ -222,5 +239,31 @@ class AppBridge(
                 onError?.invoke("saveEpisodeContent error: ${e.message}")
             }
         }
+    }
+
+    /**
+     * ③ 有料・閲覧制限エピソード通知 API
+     * スクリプト側で有料話やログイン限定ページを検知した際に呼び出します。
+     */
+    @JavascriptInterface
+    fun reportEpisodeLocked(episodeUrl: String, reason: String? = null) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val finalReason = reason?.takeIf { it.isNotBlank() } ?: DEFAULT_EPISODE_LOCK_REASON
+                markEpisodeLockedInternal(episodeUrl, finalReason)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                onError?.invoke("reportEpisodeLocked error: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun markEpisodeLockedInternal(episodeUrl: String, reason: String) {
+        val episode = repository.getEpisodeByUrl(episodeUrl)
+        if (episode != null) {
+            cacheManager.deleteEpisodeCache(episode.novelId, episode.episodeIndex)
+            repository.markEpisodeLocked(episode.id, reason)
+        }
+        onEpisodeLocked?.invoke(episodeUrl, reason)
     }
 }

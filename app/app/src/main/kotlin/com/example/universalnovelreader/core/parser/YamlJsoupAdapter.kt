@@ -21,12 +21,23 @@ interface ISiteAdapter {
     suspend fun parseEpisode(html: String, baseUri: String): ParsedEpisodeContent
 }
 
+const val DEFAULT_EPISODE_LOCK_REASON = "有料または閲覧制限のためダウンロードできません"
+
+class EpisodeLockedException(
+    val reason: String,
+    val sourceUrl: String
+) : Exception(reason)
+
+class EpisodeContentNotFoundException(message: String) : Exception(message)
+
 data class ParsedEpisodeContent(
     val title: String,
     val contentHtml: String,
     val imageUrls: List<String> = emptyList(),
     val prevUrl: String? = null,
-    val nextUrl: String? = null
+    val nextUrl: String? = null,
+    val isLocked: Boolean = false,
+    val lockReason: String? = null
 )
 
 class YamlJsoupAdapter(
@@ -93,6 +104,11 @@ class YamlJsoupAdapter(
             val urlSelector = episodesConfig["url"]?.toString() ?: "a @href"
             val chapterSelector = episodesConfig["chapter"]?.toString()
             val updateSelector = episodesConfig["updated_at"]?.toString()
+            val lockedSelector = episodesConfig["locked"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val lockedTextPattern = episodesConfig["locked_text"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val lockedReasonDefault = episodesConfig["locked_reason"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: DEFAULT_EPISODE_LOCK_REASON
+            val lockedRegex = lockedTextPattern?.let { runCatching { Regex(it) }.getOrNull() }
 
             val containers = if (containerSelector.isNotEmpty()) doc.select(containerSelector) else doc.select("body")
             var epIndex = 1
@@ -101,6 +117,12 @@ class YamlJsoupAdapter(
             for (element in containers) {
                 val epTitle = extractText(element, titleSelector) ?: "第${epIndex}話"
                 val epUrl = extractAttr(element, urlSelector, "abs:href") ?: ""
+                val isLockedBySelector = lockedSelector != null &&
+                    (runCatching { element.`is`(lockedSelector) }.getOrDefault(false) ||
+                        element.selectFirst(lockedSelector) != null)
+                val isLockedByText = lockedRegex?.containsMatchIn(element.text()) == true
+                val isLocked = isLockedBySelector || isLockedByText
+                val lockReason = if (isLocked) lockedReasonDefault else null
                 
                 // 章タイトルの抽出（要素内または直前の兄弟要素から検索）
                 var chapter: String? = null
@@ -125,14 +147,22 @@ class YamlJsoupAdapter(
                 
                 val updatedAt = if (updateSelector != null) extractText(element, updateSelector) else null
 
-                if (epUrl.isNotEmpty()) {
+                val resolvedUrl = when {
+                    epUrl.isNotEmpty() -> resolveUrl(baseUri, epUrl)
+                    isLocked -> "${baseUri.substringBefore('#')}#locked-$epIndex"
+                    else -> ""
+                }
+
+                if (resolvedUrl.isNotEmpty()) {
                     episodes.add(
                         ParsedEpisodeSummary(
                             episodeIndex = epIndex++,
                             title = epTitle,
-                            url = resolveUrl(baseUri, epUrl),
+                            url = resolvedUrl,
                             chapter = chapter,
-                            updatedAt = updatedAt
+                            updatedAt = updatedAt,
+                            isLocked = isLocked,
+                            lockReason = lockReason
                         )
                     )
                 }
@@ -153,6 +183,20 @@ class YamlJsoupAdapter(
         val epConfig = yamlConfig["episode"] as? Map<*, *> ?: emptyMap<String, Any>()
 
         val title = extractText(doc, epConfig["title"]) ?: doc.title() ?: ""
+        val lockedSelector = epConfig["locked_selector"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val lockedTextPattern = epConfig["locked_text"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val lockedMessage = epConfig["locked_message"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_EPISODE_LOCK_REASON
+
+        // 1. 有料・閲覧制限セレクタの優先判定（不要タグ削除前に確認）
+        if (lockedSelector != null && doc.selectFirst(lockedSelector) != null) {
+            return ParsedEpisodeContent(
+                title = title,
+                contentHtml = "",
+                isLocked = true,
+                lockReason = lockedMessage
+            )
+        }
 
         // 不要なタグの削除
         val removeSelector = epConfig["remove"]?.toString()
@@ -161,8 +205,38 @@ class YamlJsoupAdapter(
         }
 
         // 本文の抽出
-        val contentSelector = epConfig["content"]?.toString() ?: "body"
-        val contentElement = doc.selectFirst(contentSelector) ?: doc.body()
+        val contentSelector = epConfig["content"]?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: "body"
+        val matchedContent = doc.selectFirst(contentSelector)
+        val lockedRegex = lockedTextPattern?.let { runCatching { Regex(it) }.getOrNull() }
+
+        if (matchedContent == null) {
+            // 本文コンテナが存在しない場合、テキスト判定で有料・閲覧制限を確認
+            if (lockedRegex != null && lockedRegex.containsMatchIn(doc.text())) {
+                return ParsedEpisodeContent(
+                    title = title,
+                    contentHtml = "",
+                    isLocked = true,
+                    lockReason = lockedMessage
+                )
+            }
+            if (!contentSelector.equals("body", ignoreCase = true)) {
+                throw EpisodeContentNotFoundException(
+                    "本文要素（$contentSelector）が見つかりませんでした。有料・非公開、またはサイト構造が変更された可能性があります。"
+                )
+            }
+        }
+
+        val contentElement = matchedContent ?: doc.body()
+        val plainText = contentElement.text().trim()
+        // 本文要素はあるが中身が短い案内文で locked_text に一致する場合も有料・制限と判定
+        if (lockedRegex != null && plainText.length < 300 && lockedRegex.containsMatchIn(plainText)) {
+            return ParsedEpisodeContent(
+                title = title,
+                contentHtml = "",
+                isLocked = true,
+                lockReason = lockedMessage
+            )
+        }
 
         // 挿絵画像URLの抽出
         val imageUrls = mutableListOf<String>()
