@@ -10,6 +10,7 @@ import com.example.universalnovelreader.data.model.EpisodeCacheData
 import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.model.SiteAdapter
 import com.example.universalnovelreader.data.storage.CacheManager
+import com.example.universalnovelreader.data.util.DateTimeNormalizer
 import com.example.universalnovelreader.engine.ScriptExecutionBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -197,6 +198,13 @@ class SiteAdapterManager(
                 var novel = repository.findNovelByNormalizedUrl(topUrl)
                 val novelId: Long
                 val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+                val resolvedUpdatedAt = DateTimeNormalizer.resolveNovelUpdatedAt(
+                    episodeUpdatedAts = parsedIndex.episodes.map { it.updatedAt },
+                    previousEpisodeCount = novel?.lastEpisodeIndex ?: -1,
+                    newEpisodeCount = parsedIndex.episodes.size,
+                    existingLastUpdatedAt = novel?.lastUpdatedAt,
+                    checkTimestamp = now
+                )
 
                 if (novel == null) {
                     novelId = repository.insertNovel(
@@ -207,7 +215,8 @@ class SiteAdapterManager(
                             synopsis = parsedIndex.synopsis ?: "",
                             topUrl = topUrl,
                             lastEpisodeIndex = parsedIndex.episodes.size,
-                            lastCheckedAt = now
+                            lastCheckedAt = now,
+                            lastUpdatedAt = resolvedUpdatedAt
                         )
                     )
                     novel = repository.getNovelById(novelId)!!
@@ -219,7 +228,8 @@ class SiteAdapterManager(
                         author = parsedIndex.author?.ifEmpty { novel.author } ?: novel.author,
                         synopsis = parsedIndex.synopsis?.ifEmpty { novel.synopsis } ?: novel.synopsis,
                         lastEpisodeIndex = parsedIndex.episodes.size,
-                        lastCheckedAt = now
+                        lastCheckedAt = now,
+                        lastUpdatedAt = resolvedUpdatedAt
                     )
                     repository.updateNovel(updatedNovel)
                     novel = updatedNovel

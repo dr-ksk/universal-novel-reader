@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.sp
 import com.example.universalnovelreader.data.catalog.AdapterCatalogClient
 import com.example.universalnovelreader.data.catalog.AdapterPackage
 import com.example.universalnovelreader.data.catalog.CatalogEntry
-import com.example.universalnovelreader.data.catalog.CustomCatalogSource
 import com.example.universalnovelreader.data.model.SiteAdapter
 import kotlinx.coroutines.launch
 
@@ -39,10 +38,8 @@ fun AdapterMarketScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val installedAdapters by viewModel.adapters.collectAsState()
-    val customSources by viewModel.customCatalogSources.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(0) } // 0: 公式, 1: 野良, 2: カスタム
-    var selectedCustomSource by remember { mutableStateOf<CustomCatalogSource?>(null) }
+    var selectedTab by remember { mutableStateOf(0) } // 0: 公式, 1: 野良
     var searchQuery by remember { mutableStateOf("") }
     var sortByLikes by remember { mutableStateOf(true) }
 
@@ -55,7 +52,6 @@ fun AdapterMarketScreen(
     var downloadingId by remember { mutableStateOf<String?>(null) }
     var votingId by remember { mutableStateOf<String?>(null) }
     var likedIds by remember { mutableStateOf(viewModel.catalogClient.loadLikedAdapterIds()) }
-    var showAddSourceDialog by remember { mutableStateOf(false) }
 
     fun openExternalUrl(url: String) {
         try {
@@ -68,13 +64,7 @@ fun AdapterMarketScreen(
     fun loadCurrentCatalog() {
         val targetUrl = when (selectedTab) {
             0 -> AdapterCatalogClient.OFFICIAL_CATALOG_URL
-            1 -> AdapterCatalogClient.COMMUNITY_CATALOG_URL
-            else -> selectedCustomSource?.url
-        }
-        if (targetUrl.isNullOrBlank()) {
-            entries = emptyList()
-            errorMessage = null
-            return
+            else -> AdapterCatalogClient.COMMUNITY_CATALOG_URL
         }
         scope.launch {
             isLoading = true
@@ -90,12 +80,8 @@ fun AdapterMarketScreen(
         }
     }
 
-    LaunchedEffect(selectedTab, selectedCustomSource) {
-        if (selectedTab == 2 && selectedCustomSource == null && customSources.isNotEmpty()) {
-            selectedCustomSource = customSources.first()
-        } else {
-            loadCurrentCatalog()
-        }
+    LaunchedEffect(selectedTab) {
+        loadCurrentCatalog()
     }
 
     val filteredEntries = remember(entries, searchQuery, selectedTab, sortByLikes) {
@@ -147,65 +133,6 @@ fun AdapterMarketScreen(
             PrimaryTabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("公式") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("野良・掲示板") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("カスタム") })
-            }
-
-            // カスタムカタログ選択バー
-            if (selectedTab == 2) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("外部カタログURL (${customSources.size}件)", style = MaterialTheme.typography.labelLarge)
-                            TextButton(onClick = { showAddSourceDialog = true }) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("URL追加")
-                            }
-                        }
-                        if (customSources.isEmpty()) {
-                            Text(
-                                text = "有志が公開している GitHub Pages 等の index.json URL を追加して閲覧できます。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            customSources.forEach { src ->
-                                val isSelected = selectedCustomSource?.url == src.url
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { selectedCustomSource = src }
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    RadioButton(
-                                        selected = isSelected,
-                                        onClick = { selectedCustomSource = src }
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(src.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(src.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    IconButton(onClick = {
-                                        viewModel.removeCustomCatalogSource(src.url)
-                                        if (selectedCustomSource?.url == src.url) {
-                                            selectedCustomSource = null
-                                        }
-                                    }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
             // 検索バー
@@ -311,7 +238,6 @@ fun AdapterMarketScreen(
                             Text(
                                 text = when {
                                     selectedTab == 1 && entries.isEmpty() -> "まだ野良サイト定義の投稿がありません。\nWebビルダーから最初の定義を投稿できます。"
-                                    selectedTab == 2 && selectedCustomSource == null -> "上の「URL追加」から外部カタログを登録してください。"
                                     else -> "該当するサイト定義がありません。"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -420,17 +346,6 @@ fun AdapterMarketScreen(
                         Toast.LENGTH_SHORT
                     ).show()
                 }
-            }
-        )
-    }
-
-    if (showAddSourceDialog) {
-        AddCustomCatalogDialog(
-            onDismiss = { showAddSourceDialog = false },
-            onAdd = { name, url ->
-                viewModel.addCustomCatalogSource(name, url)
-                selectedCustomSource = CustomCatalogSource(name.ifBlank { url }, url)
-                showAddSourceDialog = false
             }
         )
     }
@@ -745,54 +660,6 @@ fun AdapterImportConfirmDialog(
         confirmButton = {
             Button(onClick = onConfirm) {
                 Text(if (existing != null) "上書き更新する" else "取り込む")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("キャンセル") }
-        }
-    )
-}
-
-@Composable
-private fun AddCustomCatalogDialog(
-    onDismiss: () -> Unit,
-    onAdd: (name: String, url: String) -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("カスタムカタログURLを追加") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "GitHub Pages 等で公開されている index.json の URL を入力してください。",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("表示名（任意）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("カタログ index.json の URL") },
-                    placeholder = { Text("https://.../index.json") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onAdd(name.trim(), url.trim()) },
-                enabled = url.trim().startsWith("http://") || url.trim().startsWith("https://")
-            ) {
-                Text("追加")
             }
         },
         dismissButton = {

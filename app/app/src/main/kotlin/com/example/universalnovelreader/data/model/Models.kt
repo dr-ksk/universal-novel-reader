@@ -45,6 +45,7 @@ data class Novel(
     val lastReadEpisodeId: Long? = null,
     val lastReadAt: String? = null,
     val lastCheckedAt: String? = null,
+    val lastUpdatedAt: String? = null,
     val createdAt: String = ""
 )
 

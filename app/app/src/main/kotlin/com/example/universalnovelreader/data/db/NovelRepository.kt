@@ -286,6 +286,8 @@ class NovelRepository(context: Context) {
             put("synopsis", novel.synopsis)
             put("top_url", novel.topUrl)
             put("last_episode_index", novel.lastEpisodeIndex)
+            if (novel.lastCheckedAt != null) put("last_checked_at", novel.lastCheckedAt)
+            if (novel.lastUpdatedAt != null) put("last_updated_at", novel.lastUpdatedAt)
         }
         db.insertWithOnConflict(
             DatabaseHelper.TABLE_NOVELS,
@@ -304,6 +306,7 @@ class NovelRepository(context: Context) {
             put("synopsis", novel.synopsis)
             put("last_episode_index", novel.lastEpisodeIndex)
             put("last_checked_at", novel.lastCheckedAt)
+            if (novel.lastUpdatedAt != null) put("last_updated_at", novel.lastUpdatedAt)
         }
         db.update(DatabaseHelper.TABLE_NOVELS, values, "id = ?", arrayOf(novel.id.toString()))
     }
@@ -449,6 +452,7 @@ class NovelRepository(context: Context) {
         lastReadEpisodeId = if (!c.isNull(c.getColumnIndexOrThrow("last_read_episode_id"))) c.getLong(c.getColumnIndexOrThrow("last_read_episode_id")) else null,
         lastReadAt = c.getString(c.getColumnIndexOrThrow("last_read_at")),
         lastCheckedAt = c.getString(c.getColumnIndexOrThrow("last_checked_at")),
+        lastUpdatedAt = c.getColumnIndex("last_updated_at").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null },
         createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
     )
 

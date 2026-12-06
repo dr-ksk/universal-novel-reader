@@ -8,12 +8,13 @@ import com.example.universalnovelreader.data.model.Episode
 import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.model.ReaderSettings
 import com.example.universalnovelreader.data.model.SiteAdapter
+import com.example.universalnovelreader.data.util.DateTimeNormalizer
 
 class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
         const val DATABASE_NAME = "universal_novel_reader.db"
-        const val DATABASE_VERSION = 10
+        const val DATABASE_VERSION = 11
 
         const val TABLE_SITE_ADAPTERS = "site_adapters"
         const val TABLE_READER_SETTINGS = "reader_settings"
@@ -69,6 +70,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 last_read_episode_id INTEGER,
                 last_read_at DATETIME,
                 last_checked_at DATETIME,
+                last_updated_at TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(site_adapter_id) REFERENCES $TABLE_SITE_ADAPTERS(id) ON DELETE RESTRICT
             )
@@ -141,6 +143,53 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 db.execSQL("ALTER TABLE $TABLE_EPISODES ADD COLUMN lock_reason TEXT")
             } catch (_: Exception) {
                 // 既に存在する場合
+            }
+        }
+        if (oldVersion < 11) {
+            // 作品ごとの最終更新日時カラムを追加し、既存データからバックフィル
+            try {
+                db.execSQL("ALTER TABLE $TABLE_NOVELS ADD COLUMN last_updated_at TEXT")
+            } catch (_: Exception) {
+                // 既に存在する場合
+            }
+            backfillNovelLastUpdatedAt(db)
+        }
+    }
+
+    private fun backfillNovelLastUpdatedAt(db: SQLiteDatabase) {
+        val novelIds = mutableListOf<Triple<Long, String?, String?>>()
+        db.rawQuery(
+            "SELECT id, last_checked_at, created_at FROM $TABLE_NOVELS WHERE last_updated_at IS NULL",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                val lastChecked = if (!cursor.isNull(1)) cursor.getString(1) else null
+                val createdAt = if (!cursor.isNull(2)) cursor.getString(2) else null
+                novelIds.add(Triple(id, lastChecked, createdAt))
+            }
+        }
+
+        for ((novelId, lastChecked, createdAt) in novelIds) {
+            val epDates = mutableListOf<String?>()
+            db.rawQuery(
+                "SELECT updated_at_site FROM $TABLE_EPISODES WHERE novel_id = ? AND updated_at_site IS NOT NULL",
+                arrayOf(novelId.toString())
+            ).use { epCursor ->
+                while (epCursor.moveToNext()) {
+                    epDates.add(epCursor.getString(0))
+                }
+            }
+            val resolved = DateTimeNormalizer.resolveLatestNormalizedDate(epDates)
+                ?: DateTimeNormalizer.normalize(lastChecked)
+                ?: DateTimeNormalizer.normalize(createdAt)
+                ?: lastChecked
+                ?: createdAt
+            if (!resolved.isNullOrBlank()) {
+                val values = ContentValues().apply {
+                    put("last_updated_at", resolved)
+                }
+                db.update(TABLE_NOVELS, values, "id = ?", arrayOf(novelId.toString()))
             }
         }
     }

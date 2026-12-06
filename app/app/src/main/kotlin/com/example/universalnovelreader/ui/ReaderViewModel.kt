@@ -23,6 +23,12 @@ import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.model.ReaderSettings
 import com.example.universalnovelreader.data.model.SiteAdapter
 import com.example.universalnovelreader.data.storage.CacheManager
+import com.example.universalnovelreader.ui.bookshelf.BookshelfDisplayConfig
+import com.example.universalnovelreader.ui.bookshelf.BookshelfDisplayPrefs
+import com.example.universalnovelreader.ui.bookshelf.BookshelfSortField
+import com.example.universalnovelreader.ui.bookshelf.BookshelfTab
+import com.example.universalnovelreader.ui.bookshelf.SortDirection
+import com.example.universalnovelreader.ui.bookshelf.TabSortOption
 import com.example.universalnovelreader.worker.AutoSyncManager
 import com.example.universalnovelreader.worker.AutoSyncSettings
 import kotlinx.coroutines.CancellationException
@@ -91,6 +97,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     // 定期更新設定
     private val _autoSyncSettings = MutableStateFlow(AutoSyncManager.loadSettings(application))
     val autoSyncSettings: StateFlow<AutoSyncSettings> = _autoSyncSettings.asStateFlow()
+
+    // 本棚表示設定（タブ・タブ別の並び順）
+    private val _bookshelfDisplayConfig = MutableStateFlow(BookshelfDisplayPrefs.load(application))
+    val bookshelfDisplayConfig: StateFlow<BookshelfDisplayConfig> = _bookshelfDisplayConfig.asStateFlow()
 
     // カスタムカタログURL一覧
     private val _customCatalogSources = MutableStateFlow(catalogClient.loadCustomSources())
@@ -433,6 +443,46 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun runAutoSyncNow() {
         AutoSyncManager.enqueueImmediateSync(getApplication())
+    }
+
+    fun selectBookshelfTab(tab: BookshelfTab) {
+        val updated = _bookshelfDisplayConfig.value.copy(activeTab = tab)
+        _bookshelfDisplayConfig.value = BookshelfDisplayPrefs.save(getApplication(), updated)
+    }
+
+    fun selectBookshelfSortField(field: BookshelfSortField) {
+        val current = _bookshelfDisplayConfig.value
+        val activeTab = current.activeTab
+        val existing = current.sortFor(activeTab)
+        val nextOpt = if (existing.field == field) {
+            existing.copy(direction = existing.direction.toggle())
+        } else {
+            TabSortOption(field = field, direction = field.defaultDirection)
+        }
+        val nextMap = current.sortByTab.toMutableMap().apply { put(activeTab, nextOpt) }
+        _bookshelfDisplayConfig.value = BookshelfDisplayPrefs.save(
+            getApplication(),
+            current.copy(sortByTab = nextMap)
+        )
+    }
+
+    fun setBookshelfSortDirection(direction: SortDirection) {
+        val current = _bookshelfDisplayConfig.value
+        val activeTab = current.activeTab
+        val existing = current.sortFor(activeTab)
+        if (existing.direction == direction) return
+        val nextMap = current.sortByTab.toMutableMap().apply {
+            put(activeTab, existing.copy(direction = direction))
+        }
+        _bookshelfDisplayConfig.value = BookshelfDisplayPrefs.save(
+            getApplication(),
+            current.copy(sortByTab = nextMap)
+        )
+    }
+
+    fun toggleBookshelfSortDirection() {
+        val current = _bookshelfDisplayConfig.value
+        setBookshelfSortDirection(current.currentSort().direction.toggle())
     }
 
     /**

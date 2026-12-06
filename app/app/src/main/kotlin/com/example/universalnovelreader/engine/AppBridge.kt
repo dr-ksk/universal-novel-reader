@@ -7,6 +7,7 @@ import com.example.universalnovelreader.data.db.NovelRepository
 import com.example.universalnovelreader.data.model.Episode
 import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.storage.CacheManager
+import com.example.universalnovelreader.data.util.DateTimeNormalizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -110,6 +111,19 @@ class AppBridge(
                 var novel = repository.findNovelByNormalizedUrl(topUrl)
                 val novelId: Long
                 val adapter = repository.findAdapterForUrl(topUrl)
+                val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+                val epUpdatedDates = mutableListOf<String?>()
+                for (i in 0 until episodesArray.length()) {
+                    val epObj = episodesArray.getJSONObject(i)
+                    epUpdatedDates.add(epObj.optString("updatedAt").takeIf { it.isNotEmpty() })
+                }
+                val resolvedUpdatedAt = DateTimeNormalizer.resolveNovelUpdatedAt(
+                    episodeUpdatedAts = epUpdatedDates,
+                    previousEpisodeCount = novel?.lastEpisodeIndex ?: -1,
+                    newEpisodeCount = episodesArray.length(),
+                    existingLastUpdatedAt = novel?.lastUpdatedAt,
+                    checkTimestamp = now
+                )
                 if (novel == null) {
                     novelId = repository.insertNovel(
                         Novel(
@@ -118,12 +132,13 @@ class AppBridge(
                             author = author,
                             synopsis = synopsis,
                             topUrl = topUrl,
-                            lastEpisodeIndex = episodesArray.length()
+                            lastEpisodeIndex = episodesArray.length(),
+                            lastCheckedAt = now,
+                            lastUpdatedAt = resolvedUpdatedAt
                         )
                     )
                 } else {
                     novelId = novel.id
-                    val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
                     repository.updateNovel(
                         novel.copy(
                             siteAdapterId = adapter?.id ?: novel.siteAdapterId,
@@ -131,7 +146,8 @@ class AppBridge(
                             author = author.ifEmpty { novel.author },
                             synopsis = synopsis.ifEmpty { novel.synopsis },
                             lastEpisodeIndex = episodesArray.length(),
-                            lastCheckedAt = now
+                            lastCheckedAt = now,
+                            lastUpdatedAt = resolvedUpdatedAt
                         )
                     )
                 }
