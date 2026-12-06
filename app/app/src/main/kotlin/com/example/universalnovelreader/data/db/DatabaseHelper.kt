@@ -14,7 +14,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
 
     companion object {
         const val DATABASE_NAME = "universal_novel_reader.db"
-        const val DATABASE_VERSION = 11
+        const val DATABASE_VERSION = 13
 
         const val TABLE_SITE_ADAPTERS = "site_adapters"
         const val TABLE_READER_SETTINGS = "reader_settings"
@@ -71,6 +71,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 last_read_at DATETIME,
                 last_checked_at DATETIME,
                 last_updated_at TEXT,
+                http_etag TEXT,
+                http_last_modified TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(site_adapter_id) REFERENCES $TABLE_SITE_ADAPTERS(id) ON DELETE RESTRICT
             )
@@ -154,6 +156,25 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
             }
             backfillNovelLastUpdatedAt(db)
         }
+        if (oldVersion < 12) {
+            // 組み込み「小説家になろう」アダプターを公式 API 一括チェック対応版 (v1.0.6) へ更新
+            val syosetuValues = ContentValues().apply {
+                put("content", getBuiltinYamlContent())
+                put("version", "1.0.6")
+            }
+            db.update(TABLE_SITE_ADAPTERS, syosetuValues, "adapter_id = ? AND is_builtin = 1", arrayOf("syosetu_standard"))
+        }
+        if (oldVersion < 13) {
+            // HTTP 条件付きリクエスト (304 Not Modified) 用の ETag / Last-Modified カラムを追加
+            try {
+                db.execSQL("ALTER TABLE $TABLE_NOVELS ADD COLUMN http_etag TEXT")
+            } catch (_: Exception) {
+            }
+            try {
+                db.execSQL("ALTER TABLE $TABLE_NOVELS ADD COLUMN http_last_modified TEXT")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun backfillNovelLastUpdatedAt(db: SQLiteDatabase) {
@@ -209,7 +230,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
             put("adapter_type", "yaml")
             put("content", yamlContent)
             put("custom_css", "ruby rt { font-size: 0.52em; }")
-            put("version", "1.0.5")
+            put("version", "1.0.6")
             put("is_builtin", 1)
         }
         db.insert(TABLE_SITE_ADAPTERS, null, values)
@@ -254,12 +275,18 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
 metadata:
   id: "syosetu_standard"
   name: "小説家になろう"
-  version: "1.0.5"
+  version: "1.0.6"
   domain_pattern: "^https?://(ncode|novel18)\\.syosetu\\.com/[a-z0-9]+(/.*)?$"
 
 headers:
   User-Agent: "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
   Cookie: "over18=yes"
+
+update_check:
+  mode: "syosetu_api"
+  api_url: "https://api.syosetu.com/novelapi/api/"
+  r18_api_url: "https://api.syosetu.com/novel18api/api/"
+  batch_size: 50
 
 index:
   title: ".novel_title, p.novel_title, h1.p-novel__title, h1"

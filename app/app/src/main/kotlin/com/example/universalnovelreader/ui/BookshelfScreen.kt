@@ -80,7 +80,26 @@ fun BookshelfScreen(
                     IconButton(onClick = { showSortSheet = true }) {
                         Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "並び順設定")
                     }
-                    IconButton(onClick = { viewModel.refreshAllNovels() }) {
+                    IconButton(
+                        enabled = !isLoading,
+                        onClick = {
+                            viewModel.refreshAllNovels { res ->
+                                val totalAdded = res.updatedNovels.sumOf { it.addedEpisodes }
+                                val msg = buildString {
+                                    append("${res.checkedCount}作品を確認")
+                                    if (totalAdded > 0) {
+                                        append("・新着${totalAdded}話 (${res.updatedNovels.size}作品)")
+                                    } else {
+                                        append("・新着なし")
+                                    }
+                                    if (res.errorCount > 0) {
+                                        append("・失敗${res.errorCount}件")
+                                    }
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    ) {
                         Icon(Icons.Default.Sync, contentDescription = "一括更新チェック")
                     }
                     IconButton(onClick = { viewModel.navigateTo(Screen.Settings) }) {

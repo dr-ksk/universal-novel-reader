@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.universalnovelreader.core.network.NativeHttpClient
 import com.example.universalnovelreader.core.parser.AdapterTestResult
+import com.example.universalnovelreader.core.parser.BatchSyncResult
 import com.example.universalnovelreader.core.parser.EpisodeLockedException
 import com.example.universalnovelreader.core.parser.RecacheAllResult
 import com.example.universalnovelreader.core.parser.SiteAdapterManager
@@ -318,29 +319,23 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 本棚全作品の一括更新チェック
+     * 本棚全作品の高速一括更新チェック（公式API一括差分チェック＋ドメイン別並列同期）
      */
-    fun refreshAllNovels() {
+    fun refreshAllNovels(onComplete: ((BatchSyncResult) -> Unit)? = null) {
+        if (isLoading.value) return
         viewModelScope.launch {
             isLoading.value = true
-            val novelList = repository.getAllNovels()
-            val syncTargets = novelList.filter { adapterManager.getAdapterForUrl(it.topUrl) != null }
-            var current = 0
-            for ((idx, novel) in syncTargets.withIndex()) {
-                current++
-                statusMessage.value = "更新チェック中 (${current}/${syncTargets.size}): ${novel.title}"
-                try {
-                    adapterManager.syncNovelIndex(novel.topUrl)
-                } catch (e: Exception) {
-                    e.printStackTrace()
+            statusMessage.value = "更新チェックを準備中..."
+            val result = try {
+                adapterManager.syncAllNovelsFast { msg ->
+                    statusMessage.value = msg
                 }
-                if (idx < syncTargets.lastIndex) {
-                    delay(1500) // サーバー負荷軽減のため作品間に待機
-                }
+            } finally {
+                loadBookshelf()
+                isLoading.value = false
+                statusMessage.value = null
             }
-            loadBookshelf()
-            isLoading.value = false
-            statusMessage.value = null
+            onComplete?.invoke(result)
         }
     }
 

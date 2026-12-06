@@ -46,6 +46,8 @@ data class Novel(
     val lastReadAt: String? = null,
     val lastCheckedAt: String? = null,
     val lastUpdatedAt: String? = null,
+    val httpEtag: String? = null,
+    val httpLastModified: String? = null,
     val createdAt: String = ""
 )
 

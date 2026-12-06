@@ -209,5 +209,19 @@ episode:
         adapter.parseEpisode(html, "https://www.alphapolis.co.jp/novel/1/2/episode/999")
         Unit
     }
+
+    @Test
+    fun extractNextDataJsonFast_extractsScriptJsonWithoutJsoup() {
+        val html = """
+            <!DOCTYPE html><html><head><title>カクヨム</title></head><body>
+            <div class="huge">大量のHTML...</div>
+            <script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"__APOLLO_STATE__":{"Work:1":{"id":"1","title":"テスト"}}}}}</script>
+            </body></html>
+        """.trimIndent()
+        val extracted = YamlJsoupAdapter.extractNextDataJsonFast(html)
+        assertNotNull(extracted)
+        assertTrue(extracted!!.contains("\"Work:1\""))
+        assertTrue(extracted.endsWith("}"))
+    }
 }
 

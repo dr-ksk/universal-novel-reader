@@ -76,20 +76,51 @@ class YamlJsoupAdapter(
             return raw.coerceAtLeast(1000L) // サーバー保護のため最低1秒間隔を保証
         }
 
+    /**
+     * 任意の高速一括更新チェック設定 (YAML の update_check ブロック)。
+     * 未指定の場合は null（通常の HTML 目次クロールを使用）。
+     */
+    val updateCheckConfig: UpdateCheckConfig?
+        get() {
+            val uc = yamlConfig["update_check"] as? Map<*, *> ?: return null
+            val mode = uc["mode"]?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val apiUrl = uc["api_url"]?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val r18ApiUrl = uc["r18_api_url"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val batchSize = (uc["batch_size"] as? Number)?.toInt()?.coerceIn(1, 500) ?: 50
+            return UpdateCheckConfig(
+                mode = mode,
+                apiUrl = apiUrl,
+                r18ApiUrl = r18ApiUrl,
+                batchSize = batchSize
+            )
+        }
+
     private fun getMetadataString(key: String): String? {
         val metadata = yamlConfig["metadata"] as? Map<*, *>
         return metadata?.get(key)?.toString()
     }
 
     override suspend fun parseIndex(html: String, baseUri: String): ParsedNovelIndex {
-        val doc = Jsoup.parse(html, baseUri)
         val indexConfig = yamlConfig["index"] as? Map<*, *> ?: emptyMap<String, Any>()
 
-        // Next.js (__NEXT_DATA__ / Apollo State) 形式のサイト（カクヨム等）向け専用パーサー
+        // Next.js (__NEXT_DATA__ / Apollo State) 形式のサイト（カクヨム等）向け高速パーサー
+        // 巨大な HTML 全体を Jsoup.parse せず、<script id="__NEXT_DATA__"> 部分のみ直接抽出する
         val mode = indexConfig["mode"]?.toString()?.trim()
         if (mode == "kakuyomu_next_data") {
+            val scriptSelector = indexConfig["script_selector"]?.toString()?.ifBlank { null } ?: "script#__NEXT_DATA__"
+            val fastJson = if (scriptSelector == "script#__NEXT_DATA__") {
+                extractNextDataJsonFast(html)
+            } else {
+                null
+            }
+            if (fastJson != null) {
+                return parseKakuyomuNextDataFromJson(fastJson, baseUri, fallbackTitle = null)
+            }
+            val doc = Jsoup.parse(html, baseUri)
             return parseKakuyomuNextDataIndex(doc, baseUri, indexConfig)
         }
+
+        val doc = Jsoup.parse(html, baseUri)
 
         val title = extractText(doc, indexConfig["title"]) ?: doc.title() ?: "無題"
         val author = extractText(doc, indexConfig["author"])
@@ -329,7 +360,19 @@ class YamlJsoupAdapter(
         val scriptEl = doc.selectFirst(scriptSelector)
             ?: throw IllegalStateException("Next.jsデータ要素($scriptSelector)が見つかりません")
 
-        val root = JSONObject(scriptEl.data())
+        return parseKakuyomuNextDataFromJson(
+            jsonText = scriptEl.data(),
+            baseUri = baseUri,
+            fallbackTitle = doc.title().ifBlank { null }
+        )
+    }
+
+    private fun parseKakuyomuNextDataFromJson(
+        jsonText: String,
+        baseUri: String,
+        fallbackTitle: String?
+    ): ParsedNovelIndex {
+        val root = JSONObject(jsonText)
         val apollo = root.optJSONObject("props")
             ?.optJSONObject("pageProps")
             ?.optJSONObject("__APOLLO_STATE__")
@@ -352,7 +395,7 @@ class YamlJsoupAdapter(
             ?: throw IllegalStateException("カクヨム作品情報(Work)が見つかりません")
 
         val workId = workObj.optString("id").ifBlank { workIdFromUrl ?: "" }
-        val title = workObj.optString("title").ifBlank { doc.title().ifBlank { "無題" } }
+        val title = workObj.optString("title").ifBlank { fallbackTitle ?: "無題" }
         val authorRef = workObj.optJSONObject("author")?.optString("__ref")
         val authorObj = authorRef?.let { apollo.optJSONObject(it) }
         val author = workObj.optString("alternateAuthorName").ifBlank {
@@ -441,6 +484,24 @@ class YamlJsoupAdapter(
             URI(baseUri).resolve(relativeUrl).toString()
         } catch (e: Exception) {
             relativeUrl
+        }
+    }
+
+    companion object {
+        private val NEXT_DATA_TAG_PATTERN = Regex(
+            """<script\b[^>]*\bid\s*=\s*["']__NEXT_DATA__["'][^>]*>""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * 巨大な HTML 全体を Jsoup.parse せずに <script id="__NEXT_DATA__"> の JSON 本文だけを直接切り出す。
+         */
+        fun extractNextDataJsonFast(html: String): String? {
+            val openMatch = NEXT_DATA_TAG_PATTERN.find(html) ?: return null
+            val contentStart = openMatch.range.last + 1
+            val closeIdx = html.indexOf("</script>", startIndex = contentStart, ignoreCase = true)
+            if (closeIdx <= contentStart) return null
+            return html.substring(contentStart, closeIdx).trim().takeIf { it.startsWith("{") }
         }
     }
 }

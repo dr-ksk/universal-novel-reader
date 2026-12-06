@@ -17,9 +17,9 @@ import com.example.universalnovelreader.MainActivity
 import com.example.universalnovelreader.R
 import com.example.universalnovelreader.core.network.NativeHttpClient
 import com.example.universalnovelreader.core.parser.SiteAdapterManager
+import com.example.universalnovelreader.core.parser.UpdatedNovelSummary
 import com.example.universalnovelreader.data.db.NovelRepository
 import com.example.universalnovelreader.data.storage.CacheManager
-import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,59 +51,34 @@ class NovelSyncWorker(
         val settings = AutoSyncManager.loadSettings(context)
 
         return try {
-            val novels = repository.getAllNovels()
-            val updatedList = mutableListOf<UpdatedNovelInfo>()
-            var checkedCount = 0
-            var pendingUnsupportedCount = 0
-            var errorCount = 0
-
-            for ((index, novel) in novels.withIndex()) {
-                val adapter = adapterManager.getAdapterForUrl(novel.topUrl)
-                if (adapter == null) {
-                    // 未対応（保留）作品はエラー扱いせず静かにスキップ
-                    pendingUnsupportedCount++
-                    continue
-                }
-
-                checkedCount++
-                val beforeCount = novel.lastEpisodeIndex
-                val res = adapterManager.syncNovelIndex(novel.topUrl)
-                if (res.isSuccess) {
-                    val updated = res.getOrNull()
-                    val afterCount = updated?.lastEpisodeIndex ?: beforeCount
-                    val diff = afterCount - beforeCount
-                    if (diff > 0) {
-                        updatedList.add(
-                            UpdatedNovelInfo(
-                                novelId = novel.id,
-                                title = updated?.title?.ifBlank { novel.title } ?: novel.title,
-                                addedEpisodes = diff,
-                                totalEpisodes = afterCount
-                            )
-                        )
-                    }
-                } else {
-                    errorCount++
-                }
-                if (index < novels.lastIndex) {
-                    delay(1000)
-                }
+            val batchResult = adapterManager.syncAllNovelsFast()
+            val updatedList = batchResult.updatedNovels.map {
+                UpdatedNovelInfo(
+                    novelId = it.novelId,
+                    title = it.title,
+                    addedEpisodes = it.addedEpisodes,
+                    totalEpisodes = it.totalEpisodes
+                )
             }
 
             val now = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date())
             val totalAdded = updatedList.sumOf { it.addedEpisodes }
             val summary = buildString {
-                append("${checkedCount}作品を確認")
+                append("${batchResult.checkedCount}作品を確認")
                 if (totalAdded > 0) {
                     append("・新着${totalAdded}話 (${updatedList.size}作品)")
                 } else {
                     append("・新着なし")
                 }
-                if (pendingUnsupportedCount > 0) {
-                    append("・未対応保留${pendingUnsupportedCount}件")
+                val fastCount = batchResult.apiSkippedUnchangedCount + batchResult.httpNotModifiedCount
+                if (fastCount > 0) {
+                    append("・高速確認${fastCount}件")
                 }
-                if (errorCount > 0) {
-                    append("・失敗${errorCount}件")
+                if (batchResult.pendingUnsupportedCount > 0) {
+                    append("・未対応保留${batchResult.pendingUnsupportedCount}件")
+                }
+                if (batchResult.errorCount > 0) {
+                    append("・失敗${batchResult.errorCount}件")
                 }
             }
             AutoSyncManager.recordLastSync(context, now, summary)

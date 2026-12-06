@@ -152,7 +152,9 @@ class AppBridge(
                     )
                 }
 
-                // 各エピソードの登録/更新
+                // 各エピソードを一括トランザクションで登録/更新
+                val episodesToUpsert = mutableListOf<Episode>()
+                val inlineContents = mutableListOf<Triple<String, Episode, String>>()
                 for (i in 0 until episodesArray.length()) {
                     val epObj = episodesArray.getJSONObject(i)
                     val epUrl = epObj.getString("url")
@@ -163,18 +165,9 @@ class AppBridge(
                     val isLocked = epObj.optBoolean("isLocked", false)
                     val lockReason = epObj.optString("lockReason").takeIf { it.isNotEmpty() }
                         ?: if (isLocked) DEFAULT_EPISODE_LOCK_REASON else null
-
-                    val existingEp = repository.getEpisodeByUrl(epUrl)
                     val epIndex = epObj.optInt("index", i + 1)
 
-                    val episode = existingEp?.copy(
-                        episodeIndex = epIndex,
-                        chapterTitle = chapter ?: existingEp.chapterTitle,
-                        title = epTitle,
-                        updatedAtSite = updatedAt ?: existingEp.updatedAtSite,
-                        isLocked = isLocked,
-                        lockReason = lockReason
-                    ) ?: Episode(
+                    val episode = Episode(
                         novelId = novelId,
                         episodeIndex = epIndex,
                         chapterTitle = chapter,
@@ -184,23 +177,27 @@ class AppBridge(
                         isLocked = isLocked,
                         lockReason = lockReason
                     )
-
-                    val insertedId = repository.insertOrUpdateEpisode(episode)
-                    val epId = if (existingEp != null) existingEp.id else insertedId
-
-                    // スクリプトから本文データが渡されている場合はキャッシュへ保存
+                    episodesToUpsert.add(episode)
                     if (!contentHtml.isNullOrEmpty()) {
-                        val path = cacheManager.saveEpisode(
-                            novelId = novelId,
-                            episodeIndex = epIndex,
-                            episodeTitle = epTitle,
-                            chapterTitle = chapter,
-                            contentHtml = contentHtml,
-                            sourceUrl = epUrl
-                        )
-                        val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                        repository.markEpisodeCached(epId, path, now)
+                        inlineContents.add(Triple(epUrl, episode, contentHtml))
                     }
+                }
+
+                val epIdByUrl = repository.upsertEpisodesInTransaction(novelId, episodesToUpsert)
+
+                // スクリプトから本文データが渡されている場合はキャッシュへ保存
+                for ((epUrl, ep, contentHtml) in inlineContents) {
+                    val epId = epIdByUrl[epUrl] ?: continue
+                    val path = cacheManager.saveEpisode(
+                        novelId = novelId,
+                        episodeIndex = ep.episodeIndex,
+                        episodeTitle = ep.title,
+                        chapterTitle = ep.chapterTitle,
+                        contentHtml = contentHtml,
+                        sourceUrl = epUrl
+                    )
+                    val cachedNow = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+                    repository.markEpisodeCached(epId, path, cachedNow)
                 }
 
                 onIndexSaved?.invoke(topUrl)

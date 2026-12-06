@@ -14,17 +14,46 @@ import com.example.universalnovelreader.data.util.DateTimeNormalizer
 import com.example.universalnovelreader.engine.ScriptExecutionBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 data class RecacheAllResult(
     val succeededCount: Int,
     val totalCount: Int,
     val stoppedReason: String? = null,
     val skippedLockedCount: Int = 0
+)
+
+data class UpdatedNovelSummary(
+    val novelId: Long,
+    val title: String,
+    val addedEpisodes: Int,
+    val totalEpisodes: Int
+)
+
+data class BatchSyncResult(
+    val totalNovels: Int,
+    val checkedCount: Int,
+    val apiSkippedUnchangedCount: Int,
+    val httpNotModifiedCount: Int = 0,
+    val pendingUnsupportedCount: Int,
+    val updatedNovels: List<UpdatedNovelSummary>,
+    val errorCount: Int
+)
+
+data class SyncIndexOutcome(
+    val novel: Novel,
+    val wasNotModified: Boolean = false
 )
 
 data class AdapterTestResult(
@@ -153,29 +182,76 @@ class SiteAdapterManager(
     }
 
     /**
-     * 目次の同期＆更新チェック
+     * 目次の同期＆更新チェック（単一作品の強制チェック用）
      */
-    suspend fun syncNovelIndex(topUrl: String): Result<Novel> = withContext(Dispatchers.IO) {
+    suspend fun syncNovelIndex(topUrl: String): Result<Novel> {
+        return syncNovelIndexDetailed(topUrl, allowConditionalCache = false).map { it.novel }
+    }
+
+    /**
+     * 目次の同期＆更新チェック。
+     * allowConditionalCache=true の場合、前回保存した ETag / Last-Modified を送信し、
+     * サーバーが 304 Not Modified を返せば HTML 転送・パース・DB 書換を丸ごとスキップする。
+     */
+    suspend fun syncNovelIndexDetailed(
+        topUrl: String,
+        allowConditionalCache: Boolean = false
+    ): Result<SyncIndexOutcome> = withContext(Dispatchers.IO) {
         try {
             val adapter = getAdapterForUrl(topUrl)
                 ?: return@withContext Result.failure(IllegalStateException("No adapter registered for: ${urlDomain(topUrl)}"))
 
             if (adapter.adapterType == "yaml") {
                 val yamlAdapter = YamlJsoupAdapter(adapter.content)
+                var novel = repository.findNovelByNormalizedUrl(topUrl)
+                val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+
                 val allEpisodes = mutableListOf<com.example.universalnovelreader.data.model.ParsedEpisodeSummary>()
                 var currentUrl = topUrl
                 var pageCount = 0
                 val maxPages = 50 // 最大5000話まで巡回
 
                 var firstPageIndex: com.example.universalnovelreader.data.model.ParsedNovelIndex? = null
+                var responseEtag: String? = novel?.httpEtag
+                var responseLastModified: String? = novel?.httpLastModified
 
                 while (currentUrl.isNotEmpty() && pageCount < maxPages) {
-                    val html = httpClient.getHtml(currentUrl, yamlAdapter.customHeaders)
+                    val html: String
+                    if (pageCount == 0) {
+                        val useConditional = allowConditionalCache &&
+                            novel != null &&
+                            novel.siteAdapterId != null &&
+                            novel.lastEpisodeIndex > 0 &&
+                            (!novel.httpEtag.isNullOrBlank() || !novel.httpLastModified.isNullOrBlank())
+                        val condRes = httpClient.getHtmlConditional(
+                            url = currentUrl,
+                            customHeaders = yamlAdapter.customHeaders,
+                            etag = if (useConditional) novel?.httpEtag else null,
+                            lastModified = if (useConditional) novel?.httpLastModified else null
+                        )
+                        if (condRes.notModified && novel != null) {
+                            val untouched = novel.copy(
+                                lastCheckedAt = now,
+                                httpEtag = condRes.etag ?: novel.httpEtag,
+                                httpLastModified = condRes.lastModified ?: novel.httpLastModified
+                            )
+                            repository.updateNovel(untouched)
+                            return@withContext Result.success(
+                                SyncIndexOutcome(novel = untouched, wasNotModified = true)
+                            )
+                        }
+                        responseEtag = condRes.etag ?: responseEtag
+                        responseLastModified = condRes.lastModified ?: responseLastModified
+                        html = condRes.body ?: ""
+                    } else {
+                        html = httpClient.getHtml(currentUrl, yamlAdapter.customHeaders)
+                    }
+
                     val parsed = yamlAdapter.parseIndex(html, currentUrl)
                     if (firstPageIndex == null) {
                         firstPageIndex = parsed
                     }
-                    
+
                     // インデックスの振り直し（通し番号）
                     for (ep in parsed.episodes) {
                         allEpisodes.add(ep.copy(episodeIndex = allEpisodes.size + 1))
@@ -195,9 +271,7 @@ class SiteAdapterManager(
                 val parsedIndex = finalIndex.copy(episodes = allEpisodes)
 
                 // 小説情報の取得または登録
-                var novel = repository.findNovelByNormalizedUrl(topUrl)
                 val novelId: Long
-                val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
                 val resolvedUpdatedAt = DateTimeNormalizer.resolveNovelUpdatedAt(
                     episodeUpdatedAts = parsedIndex.episodes.map { it.updatedAt },
                     previousEpisodeCount = novel?.lastEpisodeIndex ?: -1,
@@ -216,7 +290,9 @@ class SiteAdapterManager(
                             topUrl = topUrl,
                             lastEpisodeIndex = parsedIndex.episodes.size,
                             lastCheckedAt = now,
-                            lastUpdatedAt = resolvedUpdatedAt
+                            lastUpdatedAt = resolvedUpdatedAt,
+                            httpEtag = responseEtag,
+                            httpLastModified = responseLastModified
                         )
                     )
                     novel = repository.getNovelById(novelId)!!
@@ -229,23 +305,17 @@ class SiteAdapterManager(
                         synopsis = parsedIndex.synopsis?.ifEmpty { novel.synopsis } ?: novel.synopsis,
                         lastEpisodeIndex = parsedIndex.episodes.size,
                         lastCheckedAt = now,
-                        lastUpdatedAt = resolvedUpdatedAt
+                        lastUpdatedAt = resolvedUpdatedAt,
+                        httpEtag = responseEtag,
+                        httpLastModified = responseLastModified
                     )
                     repository.updateNovel(updatedNovel)
                     novel = updatedNovel
                 }
 
-                // エピソード一覧の更新
-                for (epSummary in parsedIndex.episodes) {
-                    val existing = repository.getEpisodeByUrl(epSummary.url)
-                    val episode = existing?.copy(
-                        episodeIndex = epSummary.episodeIndex,
-                        chapterTitle = epSummary.chapter ?: existing.chapterTitle,
-                        title = epSummary.title,
-                        updatedAtSite = epSummary.updatedAt ?: existing.updatedAtSite,
-                        isLocked = epSummary.isLocked,
-                        lockReason = epSummary.lockReason
-                    ) ?: Episode(
+                // エピソード一覧の更新（1トランザクションで差分一括保存）
+                val episodesToUpsert = parsedIndex.episodes.map { epSummary ->
+                    Episode(
                         novelId = novelId,
                         episodeIndex = epSummary.episodeIndex,
                         chapterTitle = epSummary.chapter,
@@ -255,17 +325,17 @@ class SiteAdapterManager(
                         isLocked = epSummary.isLocked,
                         lockReason = epSummary.lockReason
                     )
-                    repository.insertOrUpdateEpisode(episode)
                 }
+                repository.upsertEpisodesInTransaction(novelId, episodesToUpsert)
 
-                Result.success(novel)
+                Result.success(SyncIndexOutcome(novel = novel, wasNotModified = false))
             } else {
                 // JavaScript形式アダプターの実行
                 val jsResult = scriptEngine.executeIndexScript(topUrl, adapter.content)
                 if (jsResult.isSuccess) {
                     val novel = repository.findNovelByNormalizedUrl(topUrl)
                         ?: return@withContext Result.failure(IllegalStateException("Novel saved by script could not be found"))
-                    Result.success(novel)
+                    Result.success(SyncIndexOutcome(novel = novel, wasNotModified = false))
                 } else {
                     Result.failure(jsResult.exceptionOrNull() ?: Exception("Unknown JS execution error"))
                 }
@@ -333,6 +403,190 @@ class SiteAdapterManager(
             e.printStackTrace()
             Result.failure(e)
         }
+    }
+
+    /**
+     * 本棚全作品の高速一括更新チェック（手動一括更新・定期バックグラウンド更新共通）。
+     * 1. YAML に update_check (syosetu_api) を持つ作品は公式 API で 50 件ずつ一括事前照会し、変化なしは HTML 取得をスキップ
+     * 2. 更新が必要な作品・他サイト作品はドメイン別に最大 4 並列で同期（同一ドメイン内は直列＋安全ウェイト）
+     */
+    suspend fun syncAllNovelsFast(
+        onProgress: (String) -> Unit = {}
+    ): BatchSyncResult = withContext(Dispatchers.IO) {
+        val allNovels = repository.getAllNovels()
+        if (allNovels.isEmpty()) {
+            return@withContext BatchSyncResult(
+                totalNovels = 0,
+                checkedCount = 0,
+                apiSkippedUnchangedCount = 0,
+                pendingUnsupportedCount = 0,
+                updatedNovels = emptyList(),
+                errorCount = 0
+            )
+        }
+
+        val nowDb = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        val yamlCache = HashMap<Long, YamlJsoupAdapter>()
+
+        data class ApiCandidate(
+            val novel: Novel,
+            val ncode: String,
+            val endpointUrl: String,
+            val batchSize: Int
+        )
+
+        var pendingUnsupportedCount = 0
+        val apiCandidates = mutableListOf<ApiCandidate>()
+        val syncQueue = mutableListOf<Novel>()
+
+        for (novel in allNovels) {
+            val adapter = getAdapterForUrl(novel.topUrl)
+            if (adapter == null) {
+                pendingUnsupportedCount++
+                continue
+            }
+
+            if (adapter.adapterType == "yaml") {
+                val yamlAdapter = yamlCache.getOrPut(adapter.id) { YamlJsoupAdapter(adapter.content) }
+                val uc = yamlAdapter.updateCheckConfig
+                if (uc != null && uc.mode == "syosetu_api") {
+                    val extracted = SyosetuApiUpdateChecker.extractNcode(novel.topUrl)
+                    if (extracted != null) {
+                        val (ncode, isR18) = extracted
+                        val endpoint = if (isR18) (uc.r18ApiUrl ?: uc.apiUrl) else uc.apiUrl
+                        apiCandidates.add(
+                            ApiCandidate(
+                                novel = novel,
+                                ncode = ncode,
+                                endpointUrl = endpoint,
+                                batchSize = uc.batchSize
+                            )
+                        )
+                        continue
+                    }
+                }
+            }
+            syncQueue.add(novel)
+        }
+
+        // 1. 公式 API による一括差分事前チェック
+        val unchangedNovelIds = mutableListOf<Long>()
+        if (apiCandidates.isNotEmpty()) {
+            onProgress("公式APIで ${apiCandidates.size} 作品の更新を一括確認中...")
+            val groupedByEndpoint = apiCandidates.groupBy { it.endpointUrl }
+
+            val apiResults = coroutineScope {
+                groupedByEndpoint.map { (endpointUrl, candidates) ->
+                    async(Dispatchers.IO) {
+                        val batchSize = candidates.first().batchSize.coerceIn(1, 500)
+                        val chunkList = candidates.chunked(batchSize)
+                        val localUnchanged = mutableListOf<Long>()
+                        val localNeedSync = mutableListOf<Novel>()
+
+                        for ((chunkIdx, chunk) in chunkList.withIndex()) {
+                            try {
+                                val apiUrl = SyosetuApiUpdateChecker.buildBatchApiUrl(
+                                    baseApiUrl = endpointUrl,
+                                    ncodes = chunk.map { it.ncode }
+                                )
+                                val responseText = httpClient.getHtml(apiUrl)
+                                val metaByNcode = SyosetuApiUpdateChecker.parseApiResponse(responseText)
+                                for (item in chunk) {
+                                    val meta = metaByNcode[item.ncode]
+                                    if (SyosetuApiUpdateChecker.needsFullIndexSync(item.novel, meta)) {
+                                        localNeedSync.add(item.novel)
+                                    } else {
+                                        localUnchanged.add(item.novel.id)
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                e.printStackTrace()
+                                // API 障害時は安全のため通常 HTML 同期へフォールバック
+                                chunk.forEach { localNeedSync.add(it.novel) }
+                            }
+                            if (chunkIdx < chunkList.lastIndex) {
+                                delay(400L)
+                            }
+                        }
+                        localUnchanged to localNeedSync
+                    }
+                }.awaitAll()
+            }
+
+            for ((uIds, needSync) in apiResults) {
+                unchangedNovelIds.addAll(uIds)
+                syncQueue.addAll(needSync)
+            }
+
+            if (unchangedNovelIds.isNotEmpty()) {
+                repository.touchNovelsLastChecked(unchangedNovelIds, nowDb)
+            }
+        }
+
+        // 2. 更新が必要な作品・他サイト作品をドメイン別並列で同期（HTTP 304 Not Modified 高速スキップ対応）
+        val updatedNovels = Collections.synchronizedList(mutableListOf<UpdatedNovelSummary>())
+        val errorCount = AtomicInteger(0)
+        val completedCount = AtomicInteger(0)
+        val httpNotModifiedCount = AtomicInteger(0)
+        val totalToSync = syncQueue.size
+
+        if (totalToSync > 0) {
+            val byDomain = syncQueue.groupBy { urlDomain(it.topUrl).lowercase(Locale.US) }
+            val domainSemaphore = Semaphore(4)
+
+            coroutineScope {
+                byDomain.values.map { domainNovels ->
+                    async(Dispatchers.IO) {
+                        domainSemaphore.withPermit {
+                            for ((idx, novel) in domainNovels.withIndex()) {
+                                val step = completedCount.incrementAndGet()
+                                onProgress("更新を確認中 ($step/$totalToSync): ${novel.title}")
+                                val beforeCount = novel.lastEpisodeIndex
+                                val res = syncNovelIndexDetailed(novel.topUrl, allowConditionalCache = true)
+                                var wasNotModified = false
+                                if (res.isSuccess) {
+                                    val outcome = res.getOrNull()
+                                    wasNotModified = outcome?.wasNotModified == true
+                                    if (wasNotModified) {
+                                        httpNotModifiedCount.incrementAndGet()
+                                    } else {
+                                        val updated = outcome?.novel
+                                        val afterCount = updated?.lastEpisodeIndex ?: beforeCount
+                                        val diff = afterCount - beforeCount
+                                        if (diff > 0) {
+                                            updatedNovels.add(
+                                                UpdatedNovelSummary(
+                                                    novelId = novel.id,
+                                                    title = updated?.title?.ifBlank { novel.title } ?: novel.title,
+                                                    addedEpisodes = diff,
+                                                    totalEpisodes = afterCount
+                                                )
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    errorCount.incrementAndGet()
+                                }
+                                if (idx < domainNovels.lastIndex) {
+                                    // 304 Not Modified の軽量応答後は 150ms、200 OK フル取得後は 1000ms の安全待機
+                                    delay(if (wasNotModified) 150L else 1000L)
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        BatchSyncResult(
+            totalNovels = allNovels.size,
+            checkedCount = allNovels.size - pendingUnsupportedCount,
+            apiSkippedUnchangedCount = unchangedNovelIds.size,
+            httpNotModifiedCount = httpNotModifiedCount.get(),
+            pendingUnsupportedCount = pendingUnsupportedCount,
+            updatedNovels = updatedNovels.toList(),
+            errorCount = errorCount.get()
+        )
     }
 
     /**

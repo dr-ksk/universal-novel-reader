@@ -17,6 +17,14 @@ class HttpStatusException(
     }
 }
 
+data class ConditionalHtmlResponse(
+    val statusCode: Int,
+    val notModified: Boolean,
+    val body: String? = null,
+    val etag: String? = null,
+    val lastModified: String? = null
+)
+
 class NativeHttpClient {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -27,7 +35,21 @@ class NativeHttpClient {
         .followSslRedirects(true)
         .build()
 
-    suspend fun getHtml(url: String, customHeaders: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
+    suspend fun getHtml(url: String, customHeaders: Map<String, String> = emptyMap()): String {
+        val res = getHtmlConditional(url = url, customHeaders = customHeaders)
+        return res.body ?: ""
+    }
+
+    /**
+     * HTTP 条件付きリクエスト (If-None-Match / If-Modified-Since) 対応の HTML 取得。
+     * 304 Not Modified が返った場合は本文転送・パースを省略できる。
+     */
+    suspend fun getHtmlConditional(
+        url: String,
+        customHeaders: Map<String, String> = emptyMap(),
+        etag: String? = null,
+        lastModified: String? = null
+    ): ConditionalHtmlResponse = withContext(Dispatchers.IO) {
         val requestBuilder = Request.Builder().url(url)
 
         // デフォルトヘッダー
@@ -38,6 +60,12 @@ class NativeHttpClient {
         )
         // カスタムヘッダー（Cookieやサイト別UA）を上書き・合成
         defaultHeaders.putAll(customHeaders)
+        if (!etag.isNullOrBlank()) {
+            defaultHeaders["If-None-Match"] = etag
+        }
+        if (!lastModified.isNullOrBlank()) {
+            defaultHeaders["If-Modified-Since"] = lastModified
+        }
 
         val headersBuilder = Headers.Builder()
         for ((k, v) in defaultHeaders) {
@@ -46,10 +74,27 @@ class NativeHttpClient {
         requestBuilder.headers(headersBuilder.build())
 
         client.newCall(requestBuilder.build()).execute().use { response ->
+            val respEtag = response.header("ETag")?.takeIf { it.isNotBlank() }
+            val respLastModified = response.header("Last-Modified")?.takeIf { it.isNotBlank() }
+            if (response.code == 304) {
+                return@withContext ConditionalHtmlResponse(
+                    statusCode = 304,
+                    notModified = true,
+                    body = null,
+                    etag = respEtag ?: etag,
+                    lastModified = respLastModified ?: lastModified
+                )
+            }
             if (!response.isSuccessful) {
                 throw HttpStatusException(response.code, url)
             }
-            response.body?.string() ?: ""
+            ConditionalHtmlResponse(
+                statusCode = response.code,
+                notModified = false,
+                body = response.body?.string() ?: "",
+                etag = respEtag,
+                lastModified = respLastModified
+            )
         }
     }
 

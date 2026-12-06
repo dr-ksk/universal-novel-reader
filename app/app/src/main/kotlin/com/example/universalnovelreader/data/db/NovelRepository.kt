@@ -288,6 +288,8 @@ class NovelRepository(context: Context) {
             put("last_episode_index", novel.lastEpisodeIndex)
             if (novel.lastCheckedAt != null) put("last_checked_at", novel.lastCheckedAt)
             if (novel.lastUpdatedAt != null) put("last_updated_at", novel.lastUpdatedAt)
+            if (novel.httpEtag != null) put("http_etag", novel.httpEtag)
+            if (novel.httpLastModified != null) put("http_last_modified", novel.httpLastModified)
         }
         db.insertWithOnConflict(
             DatabaseHelper.TABLE_NOVELS,
@@ -307,6 +309,8 @@ class NovelRepository(context: Context) {
             put("last_episode_index", novel.lastEpisodeIndex)
             put("last_checked_at", novel.lastCheckedAt)
             if (novel.lastUpdatedAt != null) put("last_updated_at", novel.lastUpdatedAt)
+            if (novel.httpEtag != null) put("http_etag", novel.httpEtag)
+            if (novel.httpLastModified != null) put("http_last_modified", novel.httpLastModified)
         }
         db.update(DatabaseHelper.TABLE_NOVELS, values, "id = ?", arrayOf(novel.id.toString()))
     }
@@ -318,6 +322,23 @@ class NovelRepository(context: Context) {
             put("last_read_at", java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date()))
         }
         db.update(DatabaseHelper.TABLE_NOVELS, values, "id = ?", arrayOf(novelId.toString()))
+    }
+
+    suspend fun touchNovelsLastChecked(novelIds: List<Long>, checkedAt: String) = withContext(Dispatchers.IO) {
+        if (novelIds.isEmpty()) return@withContext
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("last_checked_at", checkedAt)
+            }
+            for (id in novelIds) {
+                db.update(DatabaseHelper.TABLE_NOVELS, values, "id = ?", arrayOf(id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     suspend fun deleteNovel(id: Long): Int = withContext(Dispatchers.IO) {
@@ -377,6 +398,106 @@ class NovelRepository(context: Context) {
             values,
             android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
         )
+    }
+
+    /**
+     * 1トランザクション内でエピソード一覧を差分更新する。
+     * - 既存の既読フラグ・スクロール位置・キャッシュパス・行IDを壊さずに安全に更新
+     * - 変更がない行は UPDATE をスキップして高速化
+     * - 戻り値: url -> episodeId のマップ
+     */
+    suspend fun upsertEpisodesInTransaction(
+        novelId: Long,
+        episodes: List<Episode>
+    ): Map<String, Long> = withContext(Dispatchers.IO) {
+        if (episodes.isEmpty()) return@withContext emptyMap()
+        val db = dbHelper.writableDatabase
+        val resultIds = LinkedHashMap<String, Long>(episodes.size)
+
+        db.beginTransaction()
+        try {
+            val existingByUrl = HashMap<String, Episode>()
+            db.rawQuery(
+                "SELECT * FROM ${DatabaseHelper.TABLE_EPISODES} WHERE novel_id = ?",
+                arrayOf(novelId.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val ep = cursorToEpisode(cursor)
+                    existingByUrl[ep.url] = ep
+                }
+            }
+
+            for (incoming in episodes) {
+                val existing = existingByUrl[incoming.url]
+                if (existing != null) {
+                    val mergedChapter = incoming.chapterTitle ?: existing.chapterTitle
+                    val mergedUpdatedAt = incoming.updatedAtSite ?: existing.updatedAtSite
+                    val changed = existing.episodeIndex != incoming.episodeIndex ||
+                        existing.chapterTitle != mergedChapter ||
+                        existing.title != incoming.title ||
+                        existing.updatedAtSite != mergedUpdatedAt ||
+                        existing.isLocked != incoming.isLocked ||
+                        existing.lockReason != incoming.lockReason
+
+                    if (changed) {
+                        val values = ContentValues().apply {
+                            put("episode_index", incoming.episodeIndex)
+                            put("chapter_title", mergedChapter)
+                            put("title", incoming.title)
+                            put("updated_at_site", mergedUpdatedAt)
+                            put("is_locked", if (incoming.isLocked) 1 else 0)
+                            if (incoming.lockReason != null) put("lock_reason", incoming.lockReason) else putNull("lock_reason")
+                        }
+                        db.update(
+                            DatabaseHelper.TABLE_EPISODES,
+                            values,
+                            "id = ?",
+                            arrayOf(existing.id.toString())
+                        )
+                    }
+                    resultIds[incoming.url] = existing.id
+                } else {
+                    val values = ContentValues().apply {
+                        put("novel_id", novelId)
+                        put("episode_index", incoming.episodeIndex)
+                        put("chapter_title", incoming.chapterTitle)
+                        put("title", incoming.title)
+                        put("url", incoming.url)
+                        put("is_read", if (incoming.isRead) 1 else 0)
+                        put("scroll_position", incoming.scrollPosition)
+                        if (incoming.cachedAt != null) put("cached_at", incoming.cachedAt)
+                        if (incoming.cacheFilePath != null) put("cache_file_path", incoming.cacheFilePath)
+                        if (incoming.updatedAtSite != null) put("updated_at_site", incoming.updatedAtSite)
+                        put("is_locked", if (incoming.isLocked) 1 else 0)
+                        if (incoming.lockReason != null) put("lock_reason", incoming.lockReason) else putNull("lock_reason")
+                    }
+                    val insertedId = db.insertWithOnConflict(
+                        DatabaseHelper.TABLE_EPISODES,
+                        null,
+                        values,
+                        android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE
+                    )
+                    if (insertedId > 0L) {
+                        resultIds[incoming.url] = insertedId
+                    } else {
+                        // 他作品等で同一URLが稀に存在する場合のフォールバック
+                        db.rawQuery(
+                            "SELECT id FROM ${DatabaseHelper.TABLE_EPISODES} WHERE url = ?",
+                            arrayOf(incoming.url)
+                        ).use { c ->
+                            if (c.moveToFirst()) {
+                                resultIds[incoming.url] = c.getLong(0)
+                            }
+                        }
+                    }
+                }
+            }
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        resultIds
     }
 
     suspend fun updateEpisodeScrollAndRead(episodeId: Long, scrollPosition: Float, isRead: Boolean): Int = withContext(Dispatchers.IO) {
@@ -453,6 +574,8 @@ class NovelRepository(context: Context) {
         lastReadAt = c.getString(c.getColumnIndexOrThrow("last_read_at")),
         lastCheckedAt = c.getString(c.getColumnIndexOrThrow("last_checked_at")),
         lastUpdatedAt = c.getColumnIndex("last_updated_at").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null },
+        httpEtag = c.getColumnIndex("http_etag").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null },
+        httpLastModified = c.getColumnIndex("http_last_modified").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null },
         createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
     )
 
