@@ -8,7 +8,6 @@ import com.example.universalnovelreader.core.network.NativeHttpClient
 import com.example.universalnovelreader.core.parser.AdapterTestResult
 import com.example.universalnovelreader.core.parser.BatchSyncResult
 import com.example.universalnovelreader.core.parser.EpisodeLockedException
-import com.example.universalnovelreader.core.parser.RecacheAllResult
 import com.example.universalnovelreader.core.parser.SiteAdapterManager
 import com.example.universalnovelreader.core.parser.UrlRegistrationResult
 import com.example.universalnovelreader.data.backup.BackupManifest
@@ -32,7 +31,6 @@ import com.example.universalnovelreader.ui.bookshelf.SortDirection
 import com.example.universalnovelreader.ui.bookshelf.TabSortOption
 import com.example.universalnovelreader.worker.AutoSyncManager
 import com.example.universalnovelreader.worker.AutoSyncSettings
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,6 +85,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val _currentAdapter = MutableStateFlow<SiteAdapter?>(null)
     val currentAdapter: StateFlow<SiteAdapter?> = _currentAdapter.asStateFlow()
 
+    // 詳細画面（小説情報・目次・アダプター）の読み込みが完了している小説ID
+    private val _loadedDetailNovelId = MutableStateFlow<Long?>(null)
+    val loadedDetailNovelId: StateFlow<Long?> = _loadedDetailNovelId.asStateFlow()
+    private var detailLoadJob: Job? = null
+
     // 登録アダプター一覧
     private val _adapters = MutableStateFlow<List<SiteAdapter>>(emptyList())
     val adapters: StateFlow<List<SiteAdapter>> = _adapters.asStateFlow()
@@ -94,6 +97,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     // リーダー設定（全体デフォルトまたはドメイン別）
     private val _readerSettings = MutableStateFlow(ReaderSettings())
     val readerSettings: StateFlow<ReaderSettings> = _readerSettings.asStateFlow()
+
+    // アプリ全体共通テーマキー（SharedPreferences キャッシュから同期初期化し起動直後の白ちらつきを防止）
+    private val _appThemeKey = MutableStateFlow<String?>(AppUiPrefs.loadAppThemeKey(application))
+    val appThemeKey: StateFlow<String?> = _appThemeKey.asStateFlow()
+
+    // 起動時の初回データ読み込み完了フラグ（本棚空表示のちらつき防止）
+    private val _isInitialDataLoaded = MutableStateFlow(false)
+    val isInitialDataLoaded: StateFlow<Boolean> = _isInitialDataLoaded.asStateFlow()
+
+    // アプリ全体UI設定（共通テーマ適用・読書画面上下バー常時表示）
+    private val _appUiSettings = MutableStateFlow(AppUiPrefs.load(application))
+    val appUiSettings: StateFlow<AppUiSettings> = _appUiSettings.asStateFlow()
 
     // 定期更新設定
     private val _autoSyncSettings = MutableStateFlow(AutoSyncManager.loadSettings(application))
@@ -113,14 +128,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     // ローディング状態
     val isLoading = MutableStateFlow(false)
     val statusMessage = MutableStateFlow<String?>(null)
-    val isRecachingAll = MutableStateFlow(false)
-    private var recacheAllJob: Job? = null
 
     init {
-        loadBookshelf()
-        loadAdapters()
-        loadDefaultReaderSettings()
-        updateCacheSize()
+        viewModelScope.launch {
+            val defaults = repository.getDefaultReaderSettings()
+            _readerSettings.value = defaults
+            _appThemeKey.value = defaults.theme
+            AppUiPrefs.saveAppThemeKey(getApplication(), defaults.theme)
+            _novels.value = repository.getAllNovels()
+            _adapters.value = repository.getAllAdapters()
+            _isInitialDataLoaded.value = true
+            updateCacheSize()
+        }
     }
 
     fun navigateTo(screen: Screen) {
@@ -155,8 +174,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadDefaultReaderSettings() {
         viewModelScope.launch {
-            _readerSettings.value = repository.getDefaultReaderSettings()
+            val defaults = repository.getDefaultReaderSettings()
+            _readerSettings.value = defaults
+            _appThemeKey.value = defaults.theme
+            AppUiPrefs.saveAppThemeKey(getApplication(), defaults.theme)
         }
+    }
+
+    fun updateAppUiSettings(settings: AppUiSettings) {
+        _appUiSettings.value = AppUiPrefs.save(getApplication(), settings)
     }
 
     fun updateCacheSize() {
@@ -166,16 +192,29 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun loadNovelDetail(novelId: Long) {
-        viewModelScope.launch {
+        detailLoadJob?.cancel()
+        detailLoadJob = viewModelScope.launch {
             val novel = repository.getNovelById(novelId)
-            _selectedNovel.value = novel
-            _currentEpisodes.value = repository.getEpisodesForNovel(novelId)
-
-            if (novel != null) {
-                _currentAdapter.value = repository.findAdapterForUrl(novel.topUrl)
-                // この小説用の有効なリーダー設定を取得（ドメイン上書きを考慮）
-                _readerSettings.value = repository.getEffectiveReaderSettings(novel.siteAdapterId)
+            val episodes = repository.getEpisodesForNovel(novelId)
+            val adapter = if (novel != null) {
+                repository.findAdapterForUrl(novel.topUrl)
+            } else {
+                null
             }
+            val effectiveSettings = if (novel != null) {
+                repository.getEffectiveReaderSettings(novel.siteAdapterId)
+            } else {
+                null
+            }
+
+            // 小説本体より先にアダプター・目次・設定を確定させ、未対応カードの一瞬表示や前作品ちらつきを防ぐ
+            _currentAdapter.value = adapter
+            _currentEpisodes.value = episodes
+            if (effectiveSettings != null) {
+                _readerSettings.value = effectiveSettings
+            }
+            _selectedNovel.value = novel
+            _loadedDetailNovelId.value = novel?.id
         }
     }
 
@@ -288,6 +327,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 statusMessage.value = msg
             }
             if (result.isSuccess) {
+                _loadedDetailNovelId.value = null
                 _selectedNovel.value = null
                 _currentEpisodes.value = emptyList()
                 _currentAdapter.value = null
@@ -351,6 +391,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val result = adapterManager.getEpisodeContent(novelId, episode, forceRefresh)
         return result.fold(
             onSuccess = { data ->
+                repository.updateNovelLastRead(novelId, episode.id)
+                val current = _selectedNovel.value
+                if (current != null && current.id == novelId && current.lastReadEpisodeId != episode.id) {
+                    _selectedNovel.value = current.copy(lastReadEpisodeId = episode.id)
+                }
                 if (forceRefresh || episode.isLocked || episode.cachedAt == null) {
                     _currentEpisodes.value = repository.getEpisodesForNovel(novelId)
                     updateCacheSize()
@@ -384,36 +429,33 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 作品の全話を安全ウェイト付きで強制再キャッシュ
+     * 指定作品のキャッシュのみローカルから削除する（サーバー通信なし）
      */
-    fun forceRecacheAllEpisodes(novel: Novel, onComplete: (RecacheAllResult) -> Unit) {
-        if (isRecachingAll.value) return
-        recacheAllJob = viewModelScope.launch {
-            isLoading.value = true
-            isRecachingAll.value = true
-            statusMessage.value = "全話強制再キャッシュを準備中..."
-            try {
-                val res = adapterManager.forceRecacheAllEpisodes(novel.id) { current, total, epTitle ->
-                    statusMessage.value = "全話強制再キャッシュ中 ($current/$total): $epTitle"
-                }
-                loadNovelDetail(novel.id)
-                updateCacheSize()
-                onComplete(res)
-            } catch (e: CancellationException) {
-                loadNovelDetail(novel.id)
-                updateCacheSize()
-                onComplete(RecacheAllResult(0, _currentEpisodes.value.size, "ユーザー操作により中止しました"))
-            } finally {
-                isRecachingAll.value = false
-                isLoading.value = false
-                statusMessage.value = null
-                recacheAllJob = null
+    fun clearNovelCache(novelId: Long, onComplete: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            cacheManager.clearNovelCache(novelId)
+            repository.clearNovelEpisodeCacheMetadata(novelId)
+            updateCacheSize()
+            if (_selectedNovel.value?.id == novelId) {
+                loadNovelDetail(novelId)
             }
+            onComplete?.invoke()
         }
     }
 
-    fun cancelForceRecache() {
-        recacheAllJob?.cancel()
+    /**
+     * 指定 1 話のキャッシュのみローカルから削除する（サーバー通信なし）
+     */
+    fun clearEpisodeCache(novelId: Long, episode: Episode, onComplete: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            cacheManager.deleteEpisodeCache(novelId, episode.episodeIndex)
+            repository.clearEpisodeCacheMetadata(episode.id)
+            updateCacheSize()
+            if (_selectedNovel.value?.id == novelId) {
+                loadNovelDetail(novelId)
+            }
+            onComplete?.invoke()
+        }
     }
 
     /**
@@ -425,6 +467,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val isRead = scrollProgress >= 0.90f
             repository.updateEpisodeScrollAndRead(episodeId, scrollProgress, isRead)
             repository.updateNovelLastRead(novelId, episodeId)
+            val current = _selectedNovel.value
+            if (current != null && current.id == novelId && current.lastReadEpisodeId != episodeId) {
+                _selectedNovel.value = current.copy(lastReadEpisodeId = episodeId)
+            }
         }
     }
 
@@ -487,6 +533,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.saveReaderSettings(settings)
             _readerSettings.value = settings
+            // 全体デフォルト設定の変更、またはアプリ共通テーマ反映 ON のときはアプリ全体のテーマも即時連動
+            if (settings.siteAdapterId == null || _appUiSettings.value.applyThemeToApp) {
+                _appThemeKey.value = settings.theme
+                AppUiPrefs.saveAppThemeKey(getApplication(), settings.theme)
+                if (settings.siteAdapterId != null && _appUiSettings.value.applyThemeToApp) {
+                    val defaults = repository.getDefaultReaderSettings()
+                    if (defaults.theme != settings.theme) {
+                        repository.saveReaderSettings(defaults.copy(theme = settings.theme))
+                    }
+                }
+            }
         }
     }
 

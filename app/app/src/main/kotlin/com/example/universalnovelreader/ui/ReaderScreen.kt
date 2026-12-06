@@ -15,6 +15,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -57,9 +59,13 @@ fun ReaderScreen(
     var reloadCounter by remember { mutableStateOf(0) }
 
     val readerSettings by viewModel.readerSettings.collectAsState()
+    val appUiSettings by viewModel.appUiSettings.collectAsState()
     val novel by viewModel.selectedNovel.collectAsState()
     val episodes by viewModel.currentEpisodes.collectAsState()
     val currentAdapter by viewModel.currentAdapter.collectAsState()
+
+    val showTopBar = appUiSettings.alwaysShowReaderTopBar || showMenu
+    val showBottomBar = appUiSettings.alwaysShowReaderBottomBar || showMenu
 
     val latestEpisodes by rememberUpdatedState(episodes)
     val latestCurrentEpisode by rememberUpdatedState(currentEpisode)
@@ -135,7 +141,7 @@ fun ReaderScreen(
     Scaffold(
         topBar = {
             AnimatedVisibility(
-                visible = showMenu,
+                visible = showTopBar,
                 enter = slideInVertically(initialOffsetY = { -it }),
                 exit = slideOutVertically(targetOffsetY = { -it })
             ) {
@@ -175,7 +181,7 @@ fun ReaderScreen(
                                             lockedState = null
                                             errorState = null
                                             reloadCounter++
-                                            Toast.makeText(context, "この話を強制再キャッシュしました", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "この話を再読み込みしました", Toast.LENGTH_SHORT).show()
                                         }
                                         is EpisodeLoadResult.Locked -> {
                                             currentData = null
@@ -187,7 +193,7 @@ fun ReaderScreen(
                                             currentData = null
                                             lockedState = null
                                             errorState = refreshed
-                                            Toast.makeText(context, "再キャッシュに失敗しました: ${refreshed.message}", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, "再読み込みに失敗しました: ${refreshed.message}", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 }
@@ -199,7 +205,7 @@ fun ReaderScreen(
                                     strokeWidth = 2.dp
                                 )
                             } else {
-                                Icon(Icons.Default.Refresh, contentDescription = "この話を強制再キャッシュ")
+                                Icon(Icons.Default.Refresh, contentDescription = "この話を再読み込み")
                             }
                         }
                         IconButton(onClick = { showSettingsSheet = true }) {
@@ -214,7 +220,7 @@ fun ReaderScreen(
         },
         bottomBar = {
             AnimatedVisibility(
-                visible = showMenu,
+                visible = showBottomBar,
                 enter = slideInVertically(initialOffsetY = { it }),
                 exit = slideOutVertically(targetOffsetY = { it })
             ) {
@@ -225,6 +231,7 @@ fun ReaderScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -480,7 +487,9 @@ fun ReaderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
             ) {
                 Text(
                     text = "リーダー表示設定",
@@ -617,6 +626,38 @@ fun ReaderScreen(
                         valueRange = 8f..36f,
                         steps = 14,
                         modifier = Modifier.weight(1f).padding(start = 16.dp)
+                    )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+                // 6. 上下バーの常時表示設定（上下それぞれ独立）
+                Text("上下バーの表示", style = MaterialTheme.typography.labelMedium)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("上バーを常に表示", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = appUiSettings.alwaysShowReaderTopBar,
+                        onCheckedChange = { checked ->
+                            viewModel.updateAppUiSettings(appUiSettings.copy(alwaysShowReaderTopBar = checked))
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("下バーを常に表示", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = appUiSettings.alwaysShowReaderBottomBar,
+                        onCheckedChange = { checked ->
+                            viewModel.updateAppUiSettings(appUiSettings.copy(alwaysShowReaderBottomBar = checked))
+                        }
                     )
                 }
             }

@@ -3,6 +3,7 @@ package com.example.universalnovelreader.ui
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -72,49 +73,14 @@ fun BookshelfScreen(
         groupedNovels.isNotEmpty() && groupedNovels.all { collapsedGroupKeys[it.key] == true }
     }
 
+    val shortSortLabel = when (currentSort.field) {
+        BookshelfSortField.UPDATED_AT -> "更新日順"
+        BookshelfSortField.LAST_READ -> "読書履歴順"
+        BookshelfSortField.NAME -> "名前順"
+        BookshelfSortField.ADDED_AT -> "追加順"
+    }
+
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("万能小説 本棚", fontWeight = FontWeight.Bold) },
-                actions = {
-                    IconButton(onClick = { showSortSheet = true }) {
-                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "並び順設定")
-                    }
-                    IconButton(
-                        enabled = !isLoading,
-                        onClick = {
-                            viewModel.refreshAllNovels { res ->
-                                val totalAdded = res.updatedNovels.sumOf { it.addedEpisodes }
-                                val msg = buildString {
-                                    append("${res.checkedCount}作品を確認")
-                                    if (totalAdded > 0) {
-                                        append("・新着${totalAdded}話 (${res.updatedNovels.size}作品)")
-                                    } else {
-                                        append("・新着なし")
-                                    }
-                                    if (res.errorCount > 0) {
-                                        append("・失敗${res.errorCount}件")
-                                    }
-                                }
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Default.Sync, contentDescription = "一括更新チェック")
-                    }
-                    IconButton(onClick = { viewModel.navigateTo(Screen.Settings) }) {
-                        Icon(Icons.Default.Settings, contentDescription = "設定・データ管理")
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddDialog = true }
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "小説追加")
-            }
-        },
         modifier = modifier
     ) { padding ->
         Column(
@@ -122,16 +88,107 @@ fun BookshelfScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (isLoading && statusMessage != null) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            // 1列目: タイトルのみ
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
-                    text = statusMessage ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    text = "万能小説 本棚",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
                 )
             }
 
-            // 本棚表示モードタブ（3種類）
+            // 2列目: 追加・更新・設定・並び順・昇順/降順矢印を1列に統合
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { showAddDialog = true },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "小説追加")
+                }
+                IconButton(
+                    enabled = !isLoading,
+                    onClick = {
+                        viewModel.refreshAllNovels { res ->
+                            val totalAdded = res.updatedNovels.sumOf { it.addedEpisodes }
+                            val msg = buildString {
+                                append("${res.checkedCount}作品を確認")
+                                if (totalAdded > 0) {
+                                    append("・新着${totalAdded}話 (${res.updatedNovels.size}作品)")
+                                } else {
+                                    append("・新着なし")
+                                }
+                                if (res.errorCount > 0) {
+                                    append("・失敗${res.errorCount}件")
+                                }
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(Icons.Default.Sync, contentDescription = "一括更新チェック")
+                }
+                IconButton(
+                    onClick = { viewModel.navigateTo(Screen.Settings) },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = "設定・データ管理")
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // 並び順チップ（タップで詳細選択ボトムシート）
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.clickable { showSortSheet = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = "並び順設定",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = shortSortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { viewModel.toggleBookshelfSortDirection() },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = if (currentSort.direction == SortDirection.DESC) {
+                            Icons.Default.ArrowDownward
+                        } else {
+                            Icons.Default.ArrowUpward
+                        },
+                        contentDescription = "昇順・降順を切り替え",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            // 3列目: 本棚表示モードタブ（3種類）
             PrimaryTabRow(
                 selectedTabIndex = BookshelfTab.entries.indexOf(activeTab)
             ) {
@@ -149,69 +206,15 @@ fun BookshelfScreen(
                 }
             }
 
-            // 並び順＆開閉コントロールバー
-            if (novels.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        AssistChip(
-                            onClick = { showSortSheet = true },
-                            label = {
-                                Text(
-                                    text = "${currentSort.field.label}・${currentSort.direction.shortLabelFor(currentSort.field)}",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Sort,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        )
-                        IconButton(
-                            onClick = { viewModel.toggleBookshelfSortDirection() },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (currentSort.direction == SortDirection.DESC) {
-                                    Icons.Default.ArrowDownward
-                                } else {
-                                    Icons.Default.ArrowUpward
-                                },
-                                contentDescription = "昇順・降順を切り替え",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    if (activeTab != BookshelfTab.ALL && groupedNovels.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                val nextCollapsed = !allCollapsed
-                                groupedNovels.forEach { group ->
-                                    collapsedGroupKeys[group.key] = nextCollapsed
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) {
-                            Text(
-                                text = if (allCollapsed) "すべて開く" else "すべて閉じる",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider()
+            if (isLoading && statusMessage != null) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = statusMessage ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                )
             }
 
             if (novels.isEmpty()) {
@@ -220,19 +223,17 @@ fun BookshelfScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "本棚に小説がありません。\n右下の「＋」ボタンからURLを登録するか、\n設定からURLリストをインポートしてください。",
+                        text = "本棚に小説がありません。\n上の「＋」ボタンからURLを登録するか、\n設定からURLリストをインポートしてください。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             } else if (activeTab == BookshelfTab.ALL) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     items(sortedAllNovels, key = { it.id }) { novel ->
-                        NovelCardItem(
+                        NovelRowItem(
                             novel = novel,
                             siteName = novel.siteAdapterId?.let { adaptersById[it]?.name },
                             sortOption = currentSort,
@@ -240,14 +241,54 @@ fun BookshelfScreen(
                             showSiteBadge = true,
                             onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) }
                         )
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
                     }
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.fillMaxSize()
                 ) {
+                    // グループ一括開閉の控えめな行（スクロールと一緒に流れるため表示領域を圧迫しない）
+                    if (groupedNovels.isNotEmpty()) {
+                        item(key = "__group_toggle_all__") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${groupedNovels.size}グループ・計${novels.size}作品",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(
+                                    onClick = {
+                                        val nextCollapsed = !allCollapsed
+                                        groupedNovels.forEach { group ->
+                                            collapsedGroupKeys[group.key] = nextCollapsed
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = if (allCollapsed) "すべて開く" else "すべて閉じる",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
+                        }
+                    }
+
                     groupedNovels.forEach { group ->
                         val isCollapsed = collapsedGroupKeys[group.key] == true
                         item(key = "header_${group.key}") {
@@ -256,19 +297,26 @@ fun BookshelfScreen(
                                 isCollapsed = isCollapsed,
                                 onToggle = { collapsedGroupKeys[group.key] = !isCollapsed }
                             )
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
                         }
                         if (!isCollapsed) {
                             items(group.novels, key = { "${group.key}_${it.id}" }) { novel ->
-                                Box(modifier = Modifier.padding(start = 8.dp)) {
-                                    NovelCardItem(
-                                        novel = novel,
-                                        siteName = novel.siteAdapterId?.let { adaptersById[it]?.name },
-                                        sortOption = currentSort,
-                                        showAuthor = activeTab != BookshelfTab.BY_AUTHOR,
-                                        showSiteBadge = activeTab != BookshelfTab.BY_SITE,
-                                        onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) }
-                                    )
-                                }
+                                NovelRowItem(
+                                    novel = novel,
+                                    siteName = novel.siteAdapterId?.let { adaptersById[it]?.name },
+                                    sortOption = currentSort,
+                                    showAuthor = activeTab != BookshelfTab.BY_AUTHOR,
+                                    showSiteBadge = activeTab != BookshelfTab.BY_SITE,
+                                    indented = true,
+                                    onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) }
+                                )
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
                             }
                         }
                     }
@@ -312,66 +360,49 @@ private fun NovelGroupHeader(
     isCollapsed: Boolean,
     onToggle: () -> Unit
 ) {
-    Surface(
-        color = if (group.isSpecialGroup) {
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
-        } else {
-            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-        },
-        shape = RoundedCornerShape(10.dp),
+    val bgColor = if (group.isSpecialGroup) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    }
+    val textColor = if (group.isSpecialGroup) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(bgColor)
             .clickable(onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = if (isCollapsed) Icons.Default.ChevronRight else Icons.Default.ExpandMore,
-                contentDescription = if (isCollapsed) "展開" else "折りたたむ",
-                tint = if (group.isSpecialGroup) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                }
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = group.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (group.isSpecialGroup) {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    }
-                )
-                if (!group.representativeDateLabel.isNullOrBlank()) {
-                    Text(
-                        text = group.representativeDateLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        Icon(
+            imageVector = if (isCollapsed) Icons.Default.ChevronRight else Icons.Default.ExpandMore,
+            contentDescription = if (isCollapsed) "展開" else "折りたたむ",
+            tint = textColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = "${group.title} (${group.novels.size})",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = textColor,
+            modifier = Modifier.weight(1f)
+        )
+        if (!group.representativeDateLabel.isNullOrBlank()) {
             Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(
-                    text = "${group.novels.size}作品",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
+            Text(
+                text = group.representativeDateLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
         }
     }
 }
@@ -468,118 +499,98 @@ private fun BookshelfSortBottomSheet(
 }
 
 @Composable
-fun NovelCardItem(
+fun NovelRowItem(
     novel: Novel,
     siteName: String? = null,
     sortOption: TabSortOption = TabSortOption(BookshelfSortField.UPDATED_AT, SortDirection.DESC),
     showAuthor: Boolean = true,
     showSiteBadge: Boolean = true,
+    indented: Boolean = false,
     onClick: () -> Unit
 ) {
     val isPendingUnsupported = novel.siteAdapterId == null
-    Card(
+    val startPad = if (indented) 22.dp else 14.dp
+
+    val dateLabel = when (sortOption.field) {
+        BookshelfSortField.LAST_READ -> {
+            DateTimeNormalizer.formatForDisplay(novel.lastReadAt)?.let { "読書: $it" } ?: "未読"
+        }
+        BookshelfSortField.ADDED_AT -> {
+            DateTimeNormalizer.formatForDisplay(novel.createdAt)?.let { "追加: $it" }
+        }
+        else -> {
+            val effective = BookshelfOrganizer.effectiveUpdatedAt(novel)
+            DateTimeNormalizer.formatForDisplay(effective)?.let { "更新: $it" }
+        }
+    }
+
+    val subInfoText = when {
+        isPendingUnsupported -> novel.topUrl
+        showAuthor && novel.author.isNotBlank() -> "${novel.author} ・ 全${novel.lastEpisodeIndex}話"
+        else -> "全${novel.lastEpisodeIndex}話"
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            .clickable(onClick = onClick)
+            .padding(start = startPad, end = 14.dp, top = 8.dp, bottom = 8.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        // 1段目: タイトル ＋ サイト/未対応バッジ
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = novel.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (isPendingUnsupported) {
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = novel.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    text = "未対応・保留",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
                 )
-                if (isPendingUnsupported) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
-                            text = "未対応・保留",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                } else if (showSiteBadge && !siteName.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
-                            text = siteName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-
-            if (showAuthor && novel.author.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(4.dp))
+            } else if (showSiteBadge && !siteName.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "作者: ${novel.author}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else if (isPendingUnsupported) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = novel.topUrl,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = siteName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
 
-            Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(2.dp))
 
-            val dateLabel = when (sortOption.field) {
-                BookshelfSortField.LAST_READ -> {
-                    DateTimeNormalizer.formatForDisplay(novel.lastReadAt)?.let { "読書: $it" } ?: "未読"
-                }
-                BookshelfSortField.ADDED_AT -> {
-                    DateTimeNormalizer.formatForDisplay(novel.createdAt)?.let { "追加: $it" }
-                }
-                else -> {
-                    val effective = BookshelfOrganizer.effectiveUpdatedAt(novel)
-                    DateTimeNormalizer.formatForDisplay(effective)?.let { "更新: $it" }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        // 2段目: 作者・話数（左） ＋ 更新/読書日時（右）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = subInfoText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isPendingUnsupported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!dateLabel.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isPendingUnsupported) "サイト定義を追加すると取得できます" else "全 ${novel.lastEpisodeIndex} 話",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isPendingUnsupported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    text = dateLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1
                 )
-                if (!dateLabel.isNullOrBlank()) {
-                    Text(
-                        text = dateLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                }
             }
         }
     }

@@ -30,6 +30,7 @@ fun DefaultReaderSettingsScreen(
 ) {
     val context = LocalContext.current
     val settings by viewModel.readerSettings.collectAsState()
+    val appUiSettings by viewModel.appUiSettings.collectAsState()
     var customCss by remember(settings.customCss) { mutableStateOf(settings.customCss ?: "") }
 
     val previewBg = when (settings.theme) {
@@ -142,6 +143,75 @@ fun DefaultReaderSettingsScreen(
                                 )
                             }
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("本棚・目次などアプリ全体にも適用", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "オンにすると白・セピア・ダーク・漆黒の配色が全画面に統一されます",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = appUiSettings.applyThemeToApp,
+                            onCheckedChange = { checked ->
+                                viewModel.updateAppUiSettings(appUiSettings.copy(applyThemeToApp = checked))
+                            }
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    // 上下バーの常時表示設定
+                    Text("読書画面の上下バー表示", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("上バーを常に表示", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "タイトル・戻る・再読み込み・表示設定バーを固定表示します",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = appUiSettings.alwaysShowReaderTopBar,
+                            onCheckedChange = { checked ->
+                                viewModel.updateAppUiSettings(appUiSettings.copy(alwaysShowReaderTopBar = checked))
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("下バーを常に表示", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "前の話・話数・次の話バーを固定表示します",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = appUiSettings.alwaysShowReaderBottomBar,
+                            onCheckedChange = { checked ->
+                                viewModel.updateAppUiSettings(appUiSettings.copy(alwaysShowReaderBottomBar = checked))
+                            }
+                        )
                     }
 
                     HorizontalDivider()

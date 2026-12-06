@@ -76,6 +76,30 @@ class NovelRepository(context: Context) {
         db.update(DatabaseHelper.TABLE_EPISODES, values, null, null)
     }
 
+    /**
+     * 指定作品の全エピソードのキャッシュ済みフラグをクリアする。
+     */
+    suspend fun clearNovelEpisodeCacheMetadata(novelId: Long) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val values = ContentValues().apply {
+            putNull("cached_at")
+            putNull("cache_file_path")
+        }
+        db.update(DatabaseHelper.TABLE_EPISODES, values, "novel_id = ?", arrayOf(novelId.toString()))
+    }
+
+    /**
+     * 指定 1 話のキャッシュ済みフラグをクリアする。
+     */
+    suspend fun clearEpisodeCacheMetadata(episodeId: Long) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val values = ContentValues().apply {
+            putNull("cached_at")
+            putNull("cache_file_path")
+        }
+        db.update(DatabaseHelper.TABLE_EPISODES, values, "id = ?", arrayOf(episodeId.toString()))
+    }
+
     // --- Site Adapters ---
 
     suspend fun getAllAdapters(): List<SiteAdapter> = withContext(Dispatchers.IO) {

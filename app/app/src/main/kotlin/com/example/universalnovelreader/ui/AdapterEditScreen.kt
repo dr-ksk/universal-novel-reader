@@ -154,7 +154,7 @@ next_page_url: ".pager-next a @href"
     fun defaultEpisodeYaml(): String = """
 title: "h1.episode-title"
 content: "#novel-content"
-remove: "script, style, iframe, .ads"
+remove: "script, style, header, footer, nav"
 images: "#novel-content img @src"
 """.trimIndent()
 

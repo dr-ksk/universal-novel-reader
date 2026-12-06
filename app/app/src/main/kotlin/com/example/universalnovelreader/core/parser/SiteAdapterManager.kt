@@ -27,13 +27,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
-data class RecacheAllResult(
-    val succeededCount: Int,
-    val totalCount: Int,
-    val stoppedReason: String? = null,
-    val skippedLockedCount: Int = 0
-)
-
 data class UpdatedNovelSummary(
     val novelId: Long,
     val title: String,
@@ -586,70 +579,6 @@ class SiteAdapterManager(
             pendingUnsupportedCount = pendingUnsupportedCount,
             updatedNovels = updatedNovels.toList(),
             errorCount = errorCount.get()
-        )
-    }
-
-    /**
-     * 指定小説の全話を安全ウェイト付きで強制再キャッシュする
-     */
-    suspend fun forceRecacheAllEpisodes(
-        novelId: Long,
-        onProgress: (current: Int, total: Int, episodeTitle: String) -> Unit
-    ): RecacheAllResult = withContext(Dispatchers.IO) {
-        val episodes = repository.getEpisodesForNovel(novelId)
-        if (episodes.isEmpty()) {
-            return@withContext RecacheAllResult(0, 0, stoppedReason = "エピソードがありません")
-        }
-
-        val firstAdapter = getAdapterForUrl(episodes.first().url)
-        val intervalMs = if (firstAdapter != null && firstAdapter.adapterType == "yaml") {
-            maxOf(1500L, YamlJsoupAdapter(firstAdapter.content).crawlIntervalMs)
-        } else {
-            2500L
-        }
-
-        var succeeded = 0
-        var skippedLocked = 0
-        var consecutiveErrors = 0
-        var stoppedReason: String? = null
-
-        for ((idx, ep) in episodes.withIndex()) {
-            if (ep.isLocked) {
-                skippedLocked++
-                continue
-            }
-            onProgress(idx + 1, episodes.size, ep.title)
-            val res = getEpisodeContent(novelId, ep, forceRefresh = true)
-            if (res.isSuccess) {
-                succeeded++
-                consecutiveErrors = 0
-            } else {
-                val ex = res.exceptionOrNull()
-                if (ex is EpisodeLockedException) {
-                    skippedLocked++
-                    consecutiveErrors = 0
-                    continue
-                }
-                if (ex is HttpStatusException && ex.isRateLimitOrOverloaded()) {
-                    stoppedReason = "サーバー応答 (${ex.statusCode}) のため安全のため中断しました"
-                    break
-                }
-                consecutiveErrors++
-                if (consecutiveErrors >= 3) {
-                    stoppedReason = "連続して取得に失敗したため中断しました"
-                    break
-                }
-            }
-            if (idx < episodes.lastIndex) {
-                delay(intervalMs)
-            }
-        }
-
-        RecacheAllResult(
-            succeededCount = succeeded,
-            totalCount = episodes.size,
-            skippedLockedCount = skippedLocked,
-            stoppedReason = stoppedReason
         )
     }
 
