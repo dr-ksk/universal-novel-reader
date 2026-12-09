@@ -98,4 +98,65 @@ object SyosetuApiUpdateChecker {
         }
         return false
     }
+
+    /** なろう目次の 1 ページあたり最大エピソード数 */
+    const val SYOSETU_EPISODES_PER_PAGE = 100
+
+    /**
+     * 末尾ページからの差分目次取得を開始できるページ番号（2以上）を返す。
+     * - 1ページ目以内（100話以下）、または話数が減少している（削除あり）場合は null（1ページ目から全同期）。
+     */
+    fun computeTailStartPage(existingEpisodeCount: Int, remoteTotalEpisodes: Int): Int? {
+        if (existingEpisodeCount <= SYOSETU_EPISODES_PER_PAGE) return null
+        if (remoteTotalEpisodes < existingEpisodeCount) return null
+        return ((existingEpisodeCount - 1) / SYOSETU_EPISODES_PER_PAGE) + 1
+    }
+
+    /**
+     * 指定ページ番号のなろう目次 URL を組み立てる（例: https://ncode.syosetu.com/n1234ab/?p=7）。
+     */
+    fun buildPageUrl(topUrl: String, page: Int): String {
+        val cleanBase = topUrl.trim().substringBefore('#').substringBefore('?').trimEnd('/') + "/"
+        return if (page <= 1) cleanBase else "${cleanBase}?p=${page}"
+    }
+
+    /**
+     * 末尾ページ取得結果が既存 DB のエピソード並びと矛盾していないかを検証する。
+     * 話の削除やページネーション変更などでズレが生じていた場合は false を返し、全ページ同期へフォールバックさせる。
+     */
+    fun isTailSyncConsistent(
+        baseOffset: Int,
+        existingEpisodeCount: Int,
+        expectedTotalEpisodes: Int,
+        fetchedTailUrls: List<String>,
+        existingUrlByIndex: Map<Int, String>
+    ): Boolean {
+        if (baseOffset < SYOSETU_EPISODES_PER_PAGE || fetchedTailUrls.isEmpty()) return false
+        if (baseOffset + fetchedTailUrls.size != expectedTotalEpisodes) return false
+
+        val firstIndex = baseOffset + 1
+        val expectedFirstUrl = existingUrlByIndex[firstIndex]
+        if (expectedFirstUrl != null && !sameEpisodeUrl(expectedFirstUrl, fetchedTailUrls.first())) {
+            return false
+        }
+
+        val lastExistingOffset = existingEpisodeCount - baseOffset - 1
+        if (lastExistingOffset in fetchedTailUrls.indices) {
+            val expectedLastUrl = existingUrlByIndex[existingEpisodeCount]
+            if (expectedLastUrl != null && !sameEpisodeUrl(expectedLastUrl, fetchedTailUrls[lastExistingOffset])) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun sameEpisodeUrl(a: String, b: String): Boolean {
+        fun norm(u: String): String = u.trim()
+            .lowercase(Locale.US)
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('#')
+            .trimEnd('/')
+        return norm(a) == norm(b)
+    }
 }

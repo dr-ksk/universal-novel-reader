@@ -91,4 +91,73 @@ class SyosetuApiUpdateCheckerTest {
         assertEquals("https://api.syosetu.com/novel18api/api/", uc?.r18ApiUrl)
         assertEquals(50, uc?.batchSize)
     }
+
+    @Test
+    fun computeTailStartPage_handlesBoundariesAndDeletions() {
+        assertNull(SyosetuApiUpdateChecker.computeTailStartPage(0, 10))
+        assertNull(SyosetuApiUpdateChecker.computeTailStartPage(100, 101))
+        assertEquals(2, SyosetuApiUpdateChecker.computeTailStartPage(101, 102))
+        assertEquals(7, SyosetuApiUpdateChecker.computeTailStartPage(674, 675))
+        assertEquals(7, SyosetuApiUpdateChecker.computeTailStartPage(700, 701))
+        assertEquals(44, SyosetuApiUpdateChecker.computeTailStartPage(4367, 4368))
+        // 話数減少（削除あり）は安全のため全同期（null）
+        assertNull(SyosetuApiUpdateChecker.computeTailStartPage(674, 670))
+    }
+
+    @Test
+    fun buildPageUrl_appendsQueryParamCleanly() {
+        assertEquals(
+            "https://ncode.syosetu.com/n1234ab/",
+            SyosetuApiUpdateChecker.buildPageUrl("https://ncode.syosetu.com/n1234ab", 1)
+        )
+        assertEquals(
+            "https://ncode.syosetu.com/n1234ab/?p=7",
+            SyosetuApiUpdateChecker.buildPageUrl("https://ncode.syosetu.com/n1234ab/", 7)
+        )
+        assertEquals(
+            "https://novel18.syosetu.com/n9999zz/?p=44",
+            SyosetuApiUpdateChecker.buildPageUrl("https://novel18.syosetu.com/n9999zz/?p=2#top", 44)
+        )
+    }
+
+    @Test
+    fun isTailSyncConsistent_validatesCountAndBoundaryUrls() {
+        val baseOffset = 600
+        val fetched = (601..675).map { "https://ncode.syosetu.com/n1234ab/$it/" }
+        val existing = mapOf(
+            601 to "https://ncode.syosetu.com/n1234ab/601/",
+            674 to "http://ncode.syosetu.com/n1234ab/674"
+        )
+        // 正常追加（674 -> 675）
+        assertTrue(
+            SyosetuApiUpdateChecker.isTailSyncConsistent(
+                baseOffset = baseOffset,
+                existingEpisodeCount = 674,
+                expectedTotalEpisodes = 675,
+                fetchedTailUrls = fetched,
+                existingUrlByIndex = existing
+            )
+        )
+        // 合計話数不一致 -> フォールバック
+        assertFalse(
+            SyosetuApiUpdateChecker.isTailSyncConsistent(
+                baseOffset = baseOffset,
+                existingEpisodeCount = 674,
+                expectedTotalEpisodes = 676,
+                fetchedTailUrls = fetched,
+                existingUrlByIndex = existing
+            )
+        )
+        // 過去話削除で601話目のURLがズレた -> フォールバック
+        val shiftedExisting = existing + (601 to "https://ncode.syosetu.com/n1234ab/600/")
+        assertFalse(
+            SyosetuApiUpdateChecker.isTailSyncConsistent(
+                baseOffset = baseOffset,
+                existingEpisodeCount = 674,
+                expectedTotalEpisodes = 675,
+                fetchedTailUrls = fetched,
+                existingUrlByIndex = shiftedExisting
+            )
+        )
+    }
 }

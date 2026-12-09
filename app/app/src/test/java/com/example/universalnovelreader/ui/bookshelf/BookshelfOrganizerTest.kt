@@ -117,4 +117,31 @@ class BookshelfOrganizerTest {
         assertEquals(BookshelfOrganizer.UNSUPPORTED_SITE_LABEL, byName.last().title)
         assertEquals(listOf(4L), byName.last().novels.map { it.id })
     }
+
+    @Test
+    fun novelRemainingUnreadCount_ignoresUnreadBeforeCurrentReadPosition() {
+        val base = Novel(id = 10L, siteAdapterId = 1L, title = "テスト", topUrl = "https://ncode.syosetu.com/n0010/")
+
+        // 未着手（1話も開いていない） -> 全話数
+        val untouched = base.copy(lastEpisodeIndex = 674, maxReadEpisodeIndex = 0, lastReadEpisodeIndex = 0)
+        assertEquals(674, untouched.remainingUnreadCount())
+        assertEquals(false, untouched.hasReadingProgress())
+
+        // 途中（670話）から開いてまだ読み途中（is_read=0） -> 1〜669話は数えず 670〜674 の5話
+        val startedMidway = base.copy(lastEpisodeIndex = 674, maxReadEpisodeIndex = 0, lastReadEpisodeIndex = 670)
+        assertEquals(5, startedMidway.remainingUnreadCount())
+        assertTrue(startedMidway.hasReadingProgress())
+
+        // 674話まで既読、その後2話更新（全676話） -> 残り2話
+        val updatedAfterRead = base.copy(lastEpisodeIndex = 676, maxReadEpisodeIndex = 674, lastReadEpisodeIndex = 674)
+        assertEquals(2, updatedAfterRead.remainingUnreadCount())
+
+        // 最新話まで既読 -> 残り0話
+        val caughtUp = base.copy(lastEpisodeIndex = 676, maxReadEpisodeIndex = 676, lastReadEpisodeIndex = 676)
+        assertEquals(0, caughtUp.remainingUnreadCount())
+
+        // 676話まで既読後に過去話（10話）を読み返しても残り0話のまま
+        val rereadingOld = base.copy(lastEpisodeIndex = 676, maxReadEpisodeIndex = 676, lastReadEpisodeIndex = 10)
+        assertEquals(0, rereadingOld.remainingUnreadCount())
+    }
 }

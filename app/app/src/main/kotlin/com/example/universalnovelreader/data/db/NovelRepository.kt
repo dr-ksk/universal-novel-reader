@@ -268,7 +268,21 @@ class NovelRepository(context: Context) {
     suspend fun getAllNovels(): List<Novel> = withContext(Dispatchers.IO) {
         val db = dbHelper.readableDatabase
         val list = mutableListOf<Novel>()
-        db.rawQuery("SELECT * FROM ${DatabaseHelper.TABLE_NOVELS} ORDER BY id DESC", null).use { cursor ->
+        val sql = """
+            SELECT n.*,
+                   COALESCE(r.max_read_index, 0) AS max_read_index,
+                   COALESCE(l.episode_index, 0) AS last_read_ep_index
+            FROM ${DatabaseHelper.TABLE_NOVELS} n
+            LEFT JOIN (
+                SELECT novel_id, MAX(episode_index) AS max_read_index
+                FROM ${DatabaseHelper.TABLE_EPISODES}
+                WHERE is_read = 1
+                GROUP BY novel_id
+            ) r ON r.novel_id = n.id
+            LEFT JOIN ${DatabaseHelper.TABLE_EPISODES} l ON l.id = n.last_read_episode_id
+            ORDER BY n.id DESC
+        """.trimIndent()
+        db.rawQuery(sql, null).use { cursor ->
             while (cursor.moveToNext()) {
                 list.add(cursorToNovel(cursor))
             }
@@ -600,7 +614,9 @@ class NovelRepository(context: Context) {
         lastUpdatedAt = c.getColumnIndex("last_updated_at").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null },
         httpEtag = c.getColumnIndex("http_etag").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null },
         httpLastModified = c.getColumnIndex("http_last_modified").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null },
-        createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
+        createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
+        maxReadEpisodeIndex = c.getColumnIndex("max_read_index").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getInt(idx) else 0 },
+        lastReadEpisodeIndex = c.getColumnIndex("last_read_ep_index").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getInt(idx) else 0 }
     )
 
     private fun cursorToEpisode(c: Cursor): Episode = Episode(

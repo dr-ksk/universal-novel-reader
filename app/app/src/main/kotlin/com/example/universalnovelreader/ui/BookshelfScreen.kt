@@ -530,13 +530,16 @@ fun NovelRowItem(
         else -> "全${novel.lastEpisodeIndex}話"
     }
 
+    val remainingUnread = novel.remainingUnreadCount()
+    val hasProgress = novel.hasReadingProgress()
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(start = startPad, end = 14.dp, top = 8.dp, bottom = 8.dp)
     ) {
-        // 1段目: タイトル ＋ サイト/未対応バッジ
+        // 1段目: タイトル ＋ 残り話数バッジ ＋ サイト/未対応バッジ
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -556,15 +559,56 @@ fun NovelRowItem(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error
                 )
-            } else if (showSiteBadge && !siteName.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = siteName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            } else {
+                if (novel.lastEpisodeIndex > 0) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    when {
+                        hasProgress && remainingUnread > 0 -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "残り${remainingUnread}話",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        hasProgress && remainingUnread == 0 -> {
+                            Text(
+                                text = "最新済",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        else -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "残り${remainingUnread}話",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (showSiteBadge && !siteName.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = siteName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

@@ -48,8 +48,28 @@ data class Novel(
     val lastUpdatedAt: String? = null,
     val httpEtag: String? = null,
     val httpLastModified: String? = null,
-    val createdAt: String = ""
-)
+    val createdAt: String = "",
+    val maxReadEpisodeIndex: Int = 0,
+    val lastReadEpisodeIndex: Int = 0
+) {
+    /**
+     * 現在の既読位置から残っている話数を返す。
+     * 途中から読んでいる場合は、それ以前の未読話数は数えない。
+     * - 既読(is_read=1)の最大話数、または最後に開いた話の1つ前(lastReadEpisodeIndex - 1)のうち大きい方を基準とする
+     * - 1話も読んでいない場合は全話数(lastEpisodeIndex)を返す
+     */
+    fun remainingUnreadCount(): Int {
+        if (lastEpisodeIndex <= 0) return 0
+        val anchor = maxOf(
+            maxReadEpisodeIndex.coerceAtLeast(0),
+            (lastReadEpisodeIndex - 1).coerceAtLeast(0)
+        )
+        return (lastEpisodeIndex - anchor).coerceAtLeast(0)
+    }
+
+    /** 1話以上読んだ／開いた履歴があるか */
+    fun hasReadingProgress(): Boolean = maxReadEpisodeIndex > 0 || lastReadEpisodeIndex > 0
+}
 
 @Serializable
 data class Episode(

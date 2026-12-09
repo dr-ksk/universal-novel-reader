@@ -5,7 +5,8 @@
 - **アプリ表示名**: 万能小説
 - **パッケージ / Application ID**: `com.example.universalnovelreader`
 - **サイト定義カタログ＆Webビルダー（対となるリポジトリ）**: [dr-ksk/universal-novel-reader-catalog](https://github.com/dr-ksk/universal-novel-reader-catalog)
-  - 公開ページ: https://dr-ksk.github.io/universal-novel-reader-catalog/
+  - 公開ページ（Cloudflare Pages）: https://universal-novel-reader-catalog.pages.dev/
+  - 使い方ガイド（説明書）: https://universal-novel-reader-catalog.pages.dev/manual/
 
 ## 主な機能
 

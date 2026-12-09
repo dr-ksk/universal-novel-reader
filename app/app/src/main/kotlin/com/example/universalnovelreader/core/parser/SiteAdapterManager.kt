@@ -175,20 +175,50 @@ class SiteAdapterManager(
     }
 
     /**
-     * 目次の同期＆更新チェック（単一作品の強制チェック用）
+     * 目次の同期＆更新チェック（単一作品の更新用）
+     * なろう等（syosetu_api対応）で既に100話超登録済みの場合、APIで新着話の追加が確認できれば
+     * 末尾ページからの差分取得を行い、1リクエスト（1秒未満）で高速更新する。
      */
     suspend fun syncNovelIndex(topUrl: String): Result<Novel> {
-        return syncNovelIndexDetailed(topUrl, allowConditionalCache = false).map { it.novel }
+        val metaHint = fetchSyosetuMetaIfTailEligible(topUrl)
+        return syncNovelIndexDetailed(
+            topUrl = topUrl,
+            allowConditionalCache = false,
+            syosetuMetaHint = metaHint
+        ).map { it.novel }
+    }
+
+    private suspend fun fetchSyosetuMetaIfTailEligible(topUrl: String): SyosetuNovelMeta? = withContext(Dispatchers.IO) {
+        try {
+            val novel = repository.findNovelByNormalizedUrl(topUrl) ?: return@withContext null
+            if (novel.siteAdapterId == null || novel.lastEpisodeIndex <= SyosetuApiUpdateChecker.SYOSETU_EPISODES_PER_PAGE) {
+                return@withContext null
+            }
+            val adapter = getAdapterForUrl(topUrl) ?: return@withContext null
+            if (adapter.adapterType != "yaml") return@withContext null
+            val uc = YamlJsoupAdapter(adapter.content).updateCheckConfig ?: return@withContext null
+            if (uc.mode != "syosetu_api") return@withContext null
+            val (ncode, isR18) = SyosetuApiUpdateChecker.extractNcode(topUrl) ?: return@withContext null
+            val endpoint = if (isR18) (uc.r18ApiUrl ?: uc.apiUrl) else uc.apiUrl
+            val apiUrl = SyosetuApiUpdateChecker.buildBatchApiUrl(endpoint, listOf(ncode))
+            val meta = SyosetuApiUpdateChecker.parseApiResponse(httpClient.getHtml(apiUrl))[ncode]
+                ?: return@withContext null
+            // 手動更新では「話数が増えた」ときだけ末尾差分同期を使い、増減なし時は全ページ再同期できる逃げ道を残す
+            if (meta.generalAllNo > novel.lastEpisodeIndex) meta else null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
      * 目次の同期＆更新チェック。
-     * allowConditionalCache=true の場合、前回保存した ETag / Last-Modified を送信し、
-     * サーバーが 304 Not Modified を返せば HTML 転送・パース・DB 書換を丸ごとスキップする。
+     * - allowConditionalCache=true の場合、ETag / Last-Modified で 304 Not Modified 高速スキップ
+     * - syosetuMetaHint があり既存100話超かつ話数が減っていない場合、末尾ページ（?p=N）から差分取得
      */
     suspend fun syncNovelIndexDetailed(
         topUrl: String,
-        allowConditionalCache: Boolean = false
+        allowConditionalCache: Boolean = false,
+        syosetuMetaHint: SyosetuNovelMeta? = null
     ): Result<SyncIndexOutcome> = withContext(Dispatchers.IO) {
         try {
             val adapter = getAdapterForUrl(topUrl)
@@ -198,6 +228,31 @@ class SiteAdapterManager(
                 val yamlAdapter = YamlJsoupAdapter(adapter.content)
                 var novel = repository.findNovelByNormalizedUrl(topUrl)
                 val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+
+                // なろう等の複数ページ目次向け：末尾ページからの高速差分取得を試行
+                if (novel != null &&
+                    syosetuMetaHint != null &&
+                    yamlAdapter.updateCheckConfig?.mode == "syosetu_api"
+                ) {
+                    val tailStartPage = SyosetuApiUpdateChecker.computeTailStartPage(
+                        existingEpisodeCount = novel.lastEpisodeIndex,
+                        remoteTotalEpisodes = syosetuMetaHint.generalAllNo
+                    )
+                    if (tailStartPage != null) {
+                        val tailOutcome = trySyncSyosetuTailPages(
+                            novel = novel,
+                            adapter = adapter,
+                            yamlAdapter = yamlAdapter,
+                            topUrl = topUrl,
+                            startPage = tailStartPage,
+                            meta = syosetuMetaHint,
+                            now = now
+                        )
+                        if (tailOutcome != null) {
+                            return@withContext Result.success(tailOutcome)
+                        }
+                    }
+                }
 
                 val allEpisodes = mutableListOf<com.example.universalnovelreader.data.model.ParsedEpisodeSummary>()
                 var currentUrl = topUrl
@@ -340,6 +395,113 @@ class SiteAdapterManager(
     }
 
     /**
+     * なろう目次（100話/ページ）の末尾ページから差分のみを取得して反映する。
+     * 話の削除等で既存エピソードとズレがある場合は null を返し、呼び出し元で1ページ目からの全同期へフォールバックする。
+     */
+    private suspend fun trySyncSyosetuTailPages(
+        novel: Novel,
+        adapter: SiteAdapter,
+        yamlAdapter: YamlJsoupAdapter,
+        topUrl: String,
+        startPage: Int,
+        meta: SyosetuNovelMeta,
+        now: String
+    ): SyncIndexOutcome? {
+        return try {
+            val baseOffset = (startPage - 1) * SyosetuApiUpdateChecker.SYOSETU_EPISODES_PER_PAGE
+            val tailEpisodes = mutableListOf<com.example.universalnovelreader.data.model.ParsedEpisodeSummary>()
+            var currentUrl = SyosetuApiUpdateChecker.buildPageUrl(topUrl, startPage)
+            var pageCount = 0
+            val maxTailPages = 20
+
+            while (currentUrl.isNotEmpty() && pageCount < maxTailPages) {
+                val html = httpClient.getHtml(currentUrl, yamlAdapter.customHeaders)
+                val parsed = yamlAdapter.parseIndex(html, currentUrl)
+                for (ep in parsed.episodes) {
+                    tailEpisodes.add(ep.copy(episodeIndex = baseOffset + tailEpisodes.size + 1))
+                }
+                val nextUrl = parsed.nextPageUrl
+                if (!nextUrl.isNullOrEmpty() && nextUrl != currentUrl) {
+                    currentUrl = nextUrl
+                    pageCount++
+                    delay(maxOf(1500L, yamlAdapter.crawlIntervalMs))
+                } else {
+                    break
+                }
+            }
+
+            val existingEpisodes = repository.getEpisodesForNovel(novel.id)
+            val existingUrlByIndex = existingEpisodes.associate { it.episodeIndex to it.url }
+
+            val consistent = SyosetuApiUpdateChecker.isTailSyncConsistent(
+                baseOffset = baseOffset,
+                existingEpisodeCount = novel.lastEpisodeIndex,
+                expectedTotalEpisodes = meta.generalAllNo,
+                fetchedTailUrls = tailEpisodes.map { it.url },
+                existingUrlByIndex = existingUrlByIndex
+            )
+            if (!consistent) {
+                android.util.Log.w(
+                    "SiteAdapterManager",
+                    "Tail sync consistency check failed for ${novel.title} (base=$baseOffset, fetched=${tailEpisodes.size}, api=${meta.generalAllNo}); falling back to full sync"
+                )
+                return null
+            }
+
+            // ページ跨ぎで章見出しが前ページにある場合、既存エピソードから直近の章タイトルを継承
+            var inheritedChapter = existingEpisodes
+                .lastOrNull { it.episodeIndex <= baseOffset && !it.chapterTitle.isNullOrBlank() }
+                ?.chapterTitle
+
+            val episodesToUpsert = tailEpisodes.map { epSummary ->
+                val resolvedChapter = if (!epSummary.chapter.isNullOrBlank()) {
+                    inheritedChapter = epSummary.chapter
+                    epSummary.chapter
+                } else {
+                    inheritedChapter
+                }
+                Episode(
+                    novelId = novel.id,
+                    episodeIndex = epSummary.episodeIndex,
+                    chapterTitle = resolvedChapter,
+                    title = epSummary.title,
+                    url = epSummary.url,
+                    updatedAtSite = epSummary.updatedAt,
+                    isLocked = epSummary.isLocked,
+                    lockReason = epSummary.lockReason
+                )
+            }
+
+            val newTotalCount = baseOffset + tailEpisodes.size
+            val resolvedUpdatedAt = DateTimeNormalizer.resolveNovelUpdatedAt(
+                episodeUpdatedAts = listOfNotNull(meta.generalLastupNormalized) + tailEpisodes.map { it.updatedAt },
+                previousEpisodeCount = novel.lastEpisodeIndex,
+                newEpisodeCount = newTotalCount,
+                existingLastUpdatedAt = novel.lastUpdatedAt,
+                checkTimestamp = now
+            )
+
+            val updatedNovel = novel.copy(
+                siteAdapterId = adapter.id,
+                lastEpisodeIndex = newTotalCount,
+                lastCheckedAt = now,
+                lastUpdatedAt = resolvedUpdatedAt
+            )
+            repository.updateNovel(updatedNovel)
+            repository.upsertEpisodesInTransaction(novel.id, episodesToUpsert)
+
+            android.util.Log.d(
+                "SiteAdapterManager",
+                "Tail sync succeeded for ${novel.title}: page=$startPage (+${pageCount} extra), episodes=${novel.lastEpisodeIndex}->$newTotalCount"
+            )
+            SyncIndexOutcome(novel = updatedNovel, wasNotModified = false)
+        } catch (e: Exception) {
+            android.util.Log.w("SiteAdapterManager", "Tail sync error for ${novel.title}, falling back to full sync: ${e.message}")
+            null
+        }
+    }
+
+    /**
      * 1話の本文取得（キャッシュ優先、forceRefresh=true の場合はキャッシュを無視してサーバーから強制再キャッシュ）
      */
     suspend fun getEpisodeContent(
@@ -428,9 +590,14 @@ class SiteAdapterManager(
             val batchSize: Int
         )
 
+        data class SyncQueueItem(
+            val novel: Novel,
+            val syosetuMetaHint: SyosetuNovelMeta? = null
+        )
+
         var pendingUnsupportedCount = 0
         val apiCandidates = mutableListOf<ApiCandidate>()
-        val syncQueue = mutableListOf<Novel>()
+        val syncQueue = mutableListOf<SyncQueueItem>()
 
         for (novel in allNovels) {
             val adapter = getAdapterForUrl(novel.topUrl)
@@ -459,7 +626,7 @@ class SiteAdapterManager(
                     }
                 }
             }
-            syncQueue.add(novel)
+            syncQueue.add(SyncQueueItem(novel = novel))
         }
 
         // 1. 公式 API による一括差分事前チェック
@@ -474,7 +641,7 @@ class SiteAdapterManager(
                         val batchSize = candidates.first().batchSize.coerceIn(1, 500)
                         val chunkList = candidates.chunked(batchSize)
                         val localUnchanged = mutableListOf<Long>()
-                        val localNeedSync = mutableListOf<Novel>()
+                        val localNeedSync = mutableListOf<SyncQueueItem>()
 
                         for ((chunkIdx, chunk) in chunkList.withIndex()) {
                             try {
@@ -487,7 +654,7 @@ class SiteAdapterManager(
                                 for (item in chunk) {
                                     val meta = metaByNcode[item.ncode]
                                     if (SyosetuApiUpdateChecker.needsFullIndexSync(item.novel, meta)) {
-                                        localNeedSync.add(item.novel)
+                                        localNeedSync.add(SyncQueueItem(novel = item.novel, syosetuMetaHint = meta))
                                     } else {
                                         localUnchanged.add(item.novel.id)
                                     }
@@ -495,7 +662,7 @@ class SiteAdapterManager(
                             } catch (e: Exception) {
                                 e.printStackTrace()
                                 // API 障害時は安全のため通常 HTML 同期へフォールバック
-                                chunk.forEach { localNeedSync.add(it.novel) }
+                                chunk.forEach { localNeedSync.add(SyncQueueItem(novel = it.novel)) }
                             }
                             if (chunkIdx < chunkList.lastIndex) {
                                 delay(400L)
@@ -516,7 +683,7 @@ class SiteAdapterManager(
             }
         }
 
-        // 2. 更新が必要な作品・他サイト作品をドメイン別並列で同期（HTTP 304 Not Modified 高速スキップ対応）
+        // 2. 更新が必要な作品・他サイト作品をドメイン別並列で同期（末尾ページ差分取得＋HTTP 304 高速スキップ対応）
         val updatedNovels = Collections.synchronizedList(mutableListOf<UpdatedNovelSummary>())
         val errorCount = AtomicInteger(0)
         val completedCount = AtomicInteger(0)
@@ -524,18 +691,23 @@ class SiteAdapterManager(
         val totalToSync = syncQueue.size
 
         if (totalToSync > 0) {
-            val byDomain = syncQueue.groupBy { urlDomain(it.topUrl).lowercase(Locale.US) }
+            val byDomain = syncQueue.groupBy { urlDomain(it.novel.topUrl).lowercase(Locale.US) }
             val domainSemaphore = Semaphore(4)
 
             coroutineScope {
-                byDomain.values.map { domainNovels ->
+                byDomain.values.map { domainItems ->
                     async(Dispatchers.IO) {
                         domainSemaphore.withPermit {
-                            for ((idx, novel) in domainNovels.withIndex()) {
+                            for ((idx, item) in domainItems.withIndex()) {
+                                val novel = item.novel
                                 val step = completedCount.incrementAndGet()
                                 onProgress("更新を確認中 ($step/$totalToSync): ${novel.title}")
                                 val beforeCount = novel.lastEpisodeIndex
-                                val res = syncNovelIndexDetailed(novel.topUrl, allowConditionalCache = true)
+                                val res = syncNovelIndexDetailed(
+                                    topUrl = novel.topUrl,
+                                    allowConditionalCache = true,
+                                    syosetuMetaHint = item.syosetuMetaHint
+                                )
                                 var wasNotModified = false
                                 if (res.isSuccess) {
                                     val outcome = res.getOrNull()
@@ -560,8 +732,8 @@ class SiteAdapterManager(
                                 } else {
                                     errorCount.incrementAndGet()
                                 }
-                                if (idx < domainNovels.lastIndex) {
-                                    // 304 Not Modified の軽量応答後は 150ms、200 OK フル取得後は 1000ms の安全待機
+                                if (idx < domainItems.lastIndex) {
+                                    // 304 Not Modified の軽量応答後は 150ms、200 OK 取得後は 1000ms の安全待機
                                     delay(if (wasNotModified) 150L else 1000L)
                                 }
                             }
