@@ -570,7 +570,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val existing = repository.getAllAdapters().firstOrNull { it.adapterId == pkg.adapterId }
             val siteAdapter = pkg.toSiteAdapter(existing)
             repository.insertOrUpdateAdapter(siteAdapter)
+            repository.rebindAllNovelsToActiveAdapters()
             loadAdapters()
+            loadBookshelf()
             _selectedNovel.value?.let { loadNovelDetail(it.id) }
             onComplete()
         }
@@ -582,7 +584,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun saveAdapter(adapter: SiteAdapter, onComplete: () -> Unit) {
         viewModelScope.launch {
             repository.insertOrUpdateAdapter(adapter)
+            repository.rebindAllNovelsToActiveAdapters()
             loadAdapters()
+            loadBookshelf()
             // 選択中の小説があればアダプター情報を再取得
             _selectedNovel.value?.let { loadNovelDetail(it.id) }
             onComplete()
@@ -590,13 +594,30 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * アダプターの削除
+     * アダプターの有効/無効を切り替え（公式プリセット含む）し、作品の紐付けを自動更新
      */
-    fun deleteAdapter(id: Long) {
+    fun setAdapterEnabled(id: Long, enabled: Boolean, onComplete: ((Int) -> Unit)? = null) {
         viewModelScope.launch {
-            repository.deleteAdapter(id)
+            val reboundCount = repository.setAdapterEnabled(id, enabled)
             loadAdapters()
+            loadBookshelf()
             _selectedNovel.value?.let { loadNovelDetail(it.id) }
+            onComplete?.invoke(reboundCount)
+        }
+    }
+
+    /**
+     * アダプターの削除（紐付いていた作品は他に引き継げる有効定義へ自動付け替え）
+     */
+    fun deleteAdapter(id: Long, onComplete: ((Int) -> Unit)? = null) {
+        viewModelScope.launch {
+            val (deleted, reboundCount) = repository.deleteAdapter(id)
+            if (deleted) {
+                loadAdapters()
+                loadBookshelf()
+                _selectedNovel.value?.let { loadNovelDetail(it.id) }
+                onComplete?.invoke(reboundCount)
+            }
         }
     }
 

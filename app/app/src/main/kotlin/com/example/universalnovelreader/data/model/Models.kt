@@ -13,6 +13,7 @@ data class SiteAdapter(
     val customCss: String? = null,   // ドメイン専用カスタムCSS
     val version: String = "1.0.0",
     val isBuiltin: Boolean = false,
+    val isEnabled: Boolean = true,
     val createdAt: String = "",
     val updatedAt: String = ""
 )

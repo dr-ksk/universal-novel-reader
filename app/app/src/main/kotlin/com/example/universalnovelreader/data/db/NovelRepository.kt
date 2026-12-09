@@ -121,10 +121,10 @@ class NovelRepository(context: Context) {
     }
 
     suspend fun findAdapterForUrl(url: String): SiteAdapter? = withContext(Dispatchers.IO) {
-        // ユーザーが追加・導入したカスタム/野良定義をプリセットより優先（新しい導入順）
-        val adapters = getAllAdapters().sortedWith(
-            compareBy<SiteAdapter> { it.isBuiltin }.thenByDescending { it.id }
-        )
+        // 有効なサイト定義のみを対象に、カスタム/野良定義をプリセットより優先（新しい導入順）
+        val adapters = getAllAdapters()
+            .filter { it.isEnabled }
+            .sortedWith(compareBy<SiteAdapter> { it.isBuiltin }.thenByDescending { it.id })
         adapters.firstOrNull { adapter ->
             try {
                 Pattern.compile(adapter.domainPattern).matcher(url).find()
@@ -145,6 +145,7 @@ class NovelRepository(context: Context) {
             put("custom_css", adapter.customCss)
             put("version", adapter.version)
             put("is_builtin", if (adapter.isBuiltin) 1 else 0)
+            put("is_enabled", if (adapter.isEnabled) 1 else 0)
         }
         // 既存レコードは UPDATE して外部キー (novels.site_adapter_id ON DELETE RESTRICT) の衝突を回避
         if (adapter.id > 0) {
@@ -168,9 +169,113 @@ class NovelRepository(context: Context) {
         db.insert(DatabaseHelper.TABLE_SITE_ADAPTERS, null, values)
     }
 
-    suspend fun deleteAdapter(id: Long): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * サイト定義の有効/無効を切り替え（公式プリセットも対象）、
+     * 本棚の全作品について他に引き継げる有効な定義を再検索して紐付けを更新する。
+     * @return 紐付けが変更された作品数
+     */
+    suspend fun setAdapterEnabled(id: Long, enabled: Boolean): Int = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
-        db.delete(DatabaseHelper.TABLE_SITE_ADAPTERS, "id = ? AND is_builtin = 0", arrayOf(id.toString())) > 0
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("is_enabled", if (enabled) 1 else 0)
+            }
+            db.update(
+                DatabaseHelper.TABLE_SITE_ADAPTERS,
+                values,
+                "id = ?",
+                arrayOf(id.toString())
+            )
+            val rebound = rebindAllNovelsToActiveAdaptersInternal(db, excludeAdapterId = null)
+            db.setTransactionSuccessful()
+            rebound
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * サイト定義を削除する前に、紐付いていた作品の site_adapter_id を
+     * 他の有効な引き継ぎ先定義（なければ NULL = 保留）へ自動更新してから安全に削除する。
+     * @return Pair(削除成功したか, 紐付け変更された作品数)
+     */
+    suspend fun deleteAdapter(id: Long): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            val rebound = rebindAllNovelsToActiveAdaptersInternal(db, excludeAdapterId = id)
+            val deleted = db.delete(
+                DatabaseHelper.TABLE_SITE_ADAPTERS,
+                "id = ? AND is_builtin = 0",
+                arrayOf(id.toString())
+            ) > 0
+            if (deleted) {
+                db.setTransactionSuccessful()
+            }
+            deleted to if (deleted) rebound else 0
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * 現在の有効なサイト定義一覧に基づき、全作品の site_adapter_id を最新の優先定義へ再紐付けする。
+     */
+    suspend fun rebindAllNovelsToActiveAdapters(): Int = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            val rebound = rebindAllNovelsToActiveAdaptersInternal(db, excludeAdapterId = null)
+            db.setTransactionSuccessful()
+            rebound
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun rebindAllNovelsToActiveAdaptersInternal(
+        db: android.database.sqlite.SQLiteDatabase,
+        excludeAdapterId: Long?
+    ): Int {
+        val activeAdapters = mutableListOf<SiteAdapter>()
+        db.rawQuery("SELECT * FROM ${DatabaseHelper.TABLE_SITE_ADAPTERS} ORDER BY id ASC", null).use { c ->
+            while (c.moveToNext()) {
+                val a = cursorToAdapter(c)
+                if (a.isEnabled && a.id != excludeAdapterId) {
+                    activeAdapters.add(a)
+                }
+            }
+        }
+        val prioritized = activeAdapters.sortedWith(
+            compareBy<SiteAdapter> { it.isBuiltin }.thenByDescending { it.id }
+        )
+        val compiled = prioritized.mapNotNull { adapter ->
+            runCatching { adapter to Pattern.compile(adapter.domainPattern) }.getOrNull()
+        }
+
+        val updates = mutableListOf<Pair<Long, Long?>>()
+        db.rawQuery("SELECT id, top_url, site_adapter_id FROM ${DatabaseHelper.TABLE_NOVELS}", null).use { c ->
+            while (c.moveToNext()) {
+                val novelId = c.getLong(0)
+                val topUrl = c.getString(1) ?: continue
+                val currentAdapterId = if (!c.isNull(2)) c.getLong(2) else null
+                val matchedId = compiled.firstOrNull { (_, pattern) ->
+                    pattern.matcher(topUrl).find()
+                }?.first?.id
+                if (matchedId != currentAdapterId) {
+                    updates.add(novelId to matchedId)
+                }
+            }
+        }
+
+        for ((novelId, newAdapterId) in updates) {
+            val cv = ContentValues().apply {
+                if (newAdapterId != null) put("site_adapter_id", newAdapterId) else putNull("site_adapter_id")
+            }
+            db.update(DatabaseHelper.TABLE_NOVELS, cv, "id = ?", arrayOf(novelId.toString()))
+        }
+        return updates.size
     }
 
     // --- Reader Settings (全体デフォルト ＆ ドメイン別上書き) ---
@@ -581,6 +686,7 @@ class NovelRepository(context: Context) {
         customCss = if (!c.isNull(c.getColumnIndexOrThrow("custom_css"))) c.getString(c.getColumnIndexOrThrow("custom_css")) else null,
         version = c.getString(c.getColumnIndexOrThrow("version")),
         isBuiltin = c.getInt(c.getColumnIndexOrThrow("is_builtin")) == 1,
+        isEnabled = c.getColumnIndex("is_enabled").let { idx -> if (idx >= 0 && !c.isNull(idx)) c.getInt(idx) == 1 else true },
         createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
         updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
     )

@@ -38,7 +38,8 @@ data class AdapterPackage(
             content = content,
             customCss = customCss?.trim()?.ifEmpty { null },
             version = version.trim().ifBlank { "1.0.0" },
-            isBuiltin = existing?.isBuiltin ?: false
+            isBuiltin = existing?.isBuiltin ?: false,
+            isEnabled = existing?.isEnabled ?: true
         )
     }
 

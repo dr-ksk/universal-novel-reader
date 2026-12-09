@@ -16,8 +16,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.universalnovelreader.data.catalog.AdapterPackage
 import com.example.universalnovelreader.data.catalog.AdapterPackageCodec
@@ -159,17 +161,34 @@ fun AdapterStudioScreen(
                 }
             }
 
+            val sortedAdapters = remember(adapters) {
+                adapters.sortedWith(
+                    compareByDescending<SiteAdapter> { it.isEnabled }
+                        .thenBy { it.isBuiltin }
+                        .thenByDescending { it.id }
+                )
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 80.dp)
             ) {
-                items(adapters, key = { it.id }) { adapter ->
+                items(sortedAdapters, key = { it.id }) { adapter ->
                     AdapterListItem(
                         adapter = adapter,
+                        onToggleEnabled = { enabled ->
+                            viewModel.setAdapterEnabled(adapter.id, enabled) { reboundCount ->
+                                val status = if (enabled) "有効" else "無効"
+                                val suffix = if (reboundCount > 0) "（${reboundCount}作品の紐付けを更新）" else ""
+                                Toast.makeText(context, "「${adapter.name}」を${status}にしました$suffix", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onEdit = { viewModel.navigateTo(Screen.AdapterEdit(adapter.id)) },
                         onDelete = {
-                            viewModel.deleteAdapter(adapter.id)
-                            Toast.makeText(context, "定義を削除しました", Toast.LENGTH_SHORT).show()
+                            viewModel.deleteAdapter(adapter.id) { reboundCount ->
+                                val suffix = if (reboundCount > 0) "（${reboundCount}作品の紐付けを引き継ぎました）" else ""
+                                Toast.makeText(context, "定義を削除しました$suffix", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     )
                     HorizontalDivider()
@@ -285,28 +304,50 @@ fun AdapterStudioScreen(
 @Composable
 fun AdapterListItem(
     adapter: SiteAdapter,
+    onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val contentAlpha = if (adapter.isEnabled) 1f else 0.45f
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onEdit)
-            .padding(vertical = 12.dp),
+            .padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = adapter.name, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.width(8.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .alpha(contentAlpha)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = adapter.name,
+                    fontWeight = FontWeight.Bold,
+                    color = if (adapter.isEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
                 Surface(
-                    color = if (adapter.adapterType == "yaml") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
+                    color = when {
+                        !adapter.isEnabled -> MaterialTheme.colorScheme.surfaceVariant
+                        adapter.adapterType == "yaml" -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.tertiaryContainer
+                    },
                     shape = MaterialTheme.shapes.extraSmall
                 ) {
                     Text(
                         text = adapter.adapterType.uppercase(),
                         style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -319,6 +360,24 @@ fun AdapterListItem(
                         Text(
                             text = "プリセット",
                             style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (!adapter.isEnabled) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.extraSmall
+                    ) {
+                        Text(
+                            text = "無効",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -337,13 +396,36 @@ fun AdapterListItem(
             )
         }
 
-        Row {
-            IconButton(onClick = onEdit) {
-                Icon(Icons.Default.Edit, contentDescription = "編集")
-            }
-            if (!adapter.isBuiltin) {
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "削除", tint = MaterialTheme.colorScheme.error)
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Column(horizontalAlignment = Alignment.End) {
+            Switch(
+                checked = adapter.isEnabled,
+                onCheckedChange = onToggleEnabled
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = "編集",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (!adapter.isBuiltin) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "削除",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

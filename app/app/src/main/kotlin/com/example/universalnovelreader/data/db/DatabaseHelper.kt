@@ -14,7 +14,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
 
     companion object {
         const val DATABASE_NAME = "universal_novel_reader.db"
-        const val DATABASE_VERSION = 13
+        const val DATABASE_VERSION = 14
 
         const val TABLE_SITE_ADAPTERS = "site_adapters"
         const val TABLE_READER_SETTINGS = "reader_settings"
@@ -34,6 +34,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 custom_css TEXT,
                 version TEXT NOT NULL,
                 is_builtin INTEGER DEFAULT 0,
+                is_enabled INTEGER NOT NULL DEFAULT 1,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
@@ -172,6 +173,13 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
             }
             try {
                 db.execSQL("ALTER TABLE $TABLE_NOVELS ADD COLUMN http_last_modified TEXT")
+            } catch (_: Exception) {
+            }
+        }
+        if (oldVersion < 14) {
+            // サイト定義の有効/無効フラグを追加（公式プリセットも無効化可能にする）
+            try {
+                db.execSQL("ALTER TABLE $TABLE_SITE_ADAPTERS ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1")
             } catch (_: Exception) {
             }
         }

@@ -381,9 +381,10 @@ class SiteAdapterManager(
                 // JavaScript形式アダプターの実行
                 val jsResult = scriptEngine.executeIndexScript(topUrl, adapter.content)
                 if (jsResult.isSuccess) {
+                    val wasNotModified = jsResult.getOrDefault(false)
                     val novel = repository.findNovelByNormalizedUrl(topUrl)
                         ?: return@withContext Result.failure(IllegalStateException("Novel saved by script could not be found"))
-                    Result.success(SyncIndexOutcome(novel = novel, wasNotModified = false))
+                    Result.success(SyncIndexOutcome(novel = novel, wasNotModified = wasNotModified))
                 } else {
                     Result.failure(jsResult.exceptionOrNull() ?: Exception("Unknown JS execution error"))
                 }
