@@ -54,4 +54,17 @@ class ScriptEngineRoutingTest {
         assertFalse(ScriptEngineRouting.shouldUseWebViewForIndex(alphapolisLike))
         assertTrue(ScriptEngineRouting.shouldUseWebViewForEpisode(alphapolisLike))
     }
+
+    @Test
+    fun supportsBatchPrecheck_detectsCheckBatchOnQuickJsOnly() {
+        val withBatch = """const SiteAdapter = { checkBatch: async function(urls) { return urls; } };"""
+        val withMethodShorthand = """const SiteAdapter = { async checkBatch(urls) { return urls; } };"""
+        val withoutBatch = """const SiteAdapter = { parseIndex: async function(html, url) {} };"""
+        val withWebViewFlag = """const SiteAdapter = { metadata: { use_webview: true }, checkBatch: async function(urls) { return urls; } };"""
+
+        assertTrue(ScriptEngineRouting.supportsBatchPrecheck(withBatch))
+        assertTrue(ScriptEngineRouting.supportsBatchPrecheck(withMethodShorthand))
+        assertFalse(ScriptEngineRouting.supportsBatchPrecheck(withoutBatch))
+        assertFalse(ScriptEngineRouting.supportsBatchPrecheck(withWebViewFlag))
+    }
 }

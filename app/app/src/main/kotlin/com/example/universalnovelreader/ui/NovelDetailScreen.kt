@@ -36,7 +36,6 @@ fun NovelDetailScreen(
     val adapter by viewModel.currentAdapter.collectAsState()
     val loadedDetailNovelId by viewModel.loadedDetailNovelId.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
-    val statusMessage by viewModel.statusMessage.collectAsState()
 
     val isDetailReady = loadedDetailNovelId == novelId && rawNovel?.id == novelId
     val novel = if (isDetailReady) rawNovel else null
@@ -92,10 +91,22 @@ fun NovelDetailScreen(
                 },
                 actions = {
                     IconButton(
-                        enabled = !isLoading,
-                        onClick = { novel?.let { viewModel.refreshNovelIndex(it) } }
+                        onClick = {
+                            if (isLoading) {
+                                viewModel.navigateTo(Screen.ActivityLog(Screen.NovelDetail(novelId)))
+                            } else {
+                                novel?.let { viewModel.refreshNovelIndex(it) }
+                            }
+                        }
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "目次更新")
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "目次更新")
+                        }
                     }
                     IconButton(
                         enabled = !isLoading && cachedEpisodeCount > 0,
@@ -123,17 +134,6 @@ fun NovelDetailScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (isLoading && statusMessage != null) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(
-                    text = statusMessage ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-            }
-
             novel?.let { n ->
                 // アダプター未登録時の案内カード（保留中）
                 if (adapter == null) {

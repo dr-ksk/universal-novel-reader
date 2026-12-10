@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -200,6 +201,104 @@ class QuickJsScriptEngine(
             return Result.failure(Exception("スクリプトが本文保存APIを呼び出さずに終了しました"))
         }
         return Result.success(Unit)
+    }
+
+    /**
+     * 汎用一括事前チェック（SiteAdapter.checkBatch(urls)）。
+     * 同一サイト定義に属する複数作品の URL 配列を渡し、詳細同期が必要な URL 配列だけを返却させる。
+     * 未定義・例外・タイムアウト時は failure を返し、呼び出し元が安全に全件通常チェックへフォールバックする。
+     */
+    suspend fun executeBatchPrecheck(
+        urls: List<String>,
+        scriptContent: String
+    ): Result<List<String>> {
+        if (urls.isEmpty()) return Result.success(emptyList())
+        val timeoutMs = BATCH_PRECHECK_TIMEOUT_MS
+        val htmlBridge = QuickJsHtmlBridge()
+        var batchResultJson: String? = null
+        var reportedError: String? = null
+
+        val completed = withTimeoutOrNull(timeoutMs) {
+            withContext(jsDispatcher) {
+                val qjs = QuickJs.create(jsDispatcher)
+                try {
+                    configureLimits(qjs, timeoutMs)
+                    bindEnvironment(
+                        qjs = qjs,
+                        htmlBridge = htmlBridge,
+                        onIndexSaved = null,
+                        onEpisodeSaved = null,
+                        onEpisodeLocked = null,
+                        onError = { msg -> reportedError = msg }
+                    )
+                    qjs.define("__nativeBatch") {
+                        function("submit") { args ->
+                            batchResultJson = args.str(0)
+                        }
+                    }
+
+                    val urlsJson = JSONArray(urls).toString()
+                    val firstUrlJs = JSONObject.quote(urls.first())
+                    val runnerJs = buildString {
+                        append("var __baseUrl = ").append(firstUrlJs).append(";\n")
+                        append(QuickJsRuntimeShim.PRELUDE_JS).append("\n")
+                        append("__initDocument(\"\", ").append(firstUrlJs).append(");\n")
+                        append(scriptContent).append("\n")
+                        append(
+                            """
+                            (async function() {
+                              try {
+                                if (typeof SiteAdapter === 'undefined' || typeof SiteAdapter.checkBatch !== 'function') {
+                                  window.AppBridge.reportScriptError("SiteAdapter.checkBatch が定義されていません");
+                                  return;
+                                }
+                                var changed = await SiteAdapter.checkBatch($urlsJson);
+                                if (!Array.isArray(changed)) {
+                                  window.AppBridge.reportScriptError("SiteAdapter.checkBatch は URL 配列を返す必要があります");
+                                  return;
+                                }
+                                __nativeBatch.submit(JSON.stringify(changed));
+                              } catch (e) {
+                                window.AppBridge.reportScriptError(e && e.message ? e.message : String(e));
+                              }
+                            })();
+                            """.trimIndent()
+                        )
+                    }
+
+                    qjs.evaluate<Any?>(runnerJs, filename = "adapter_batch.js")
+                    true
+                } catch (e: Exception) {
+                    Log.e(TAG, "QuickJS executeBatchPrecheck failed: ${e.message}", e)
+                    if (reportedError == null) {
+                        reportedError = e.message ?: "QuickJS 一括チェックエラー"
+                    }
+                    true
+                } finally {
+                    runCatching { qjs.close() }
+                    htmlBridge.clear()
+                }
+            }
+        }
+
+        if (completed == null) {
+            htmlBridge.clear()
+            return Result.failure(Exception("一括事前チェックがタイムアウトしました"))
+        }
+        reportedError?.let { return Result.failure(Exception(it)) }
+        val rawJson = batchResultJson
+            ?: return Result.failure(Exception("checkBatch が結果を返さずに終了しました"))
+        return try {
+            val arr = JSONArray(rawJson)
+            val result = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i, "").trim()
+                if (u.isNotEmpty()) result.add(u)
+            }
+            Result.success(result)
+        } catch (e: Exception) {
+            Result.failure(Exception("checkBatch の戻り値解析に失敗しました: ${e.message}"))
+        }
     }
 
     private fun configureLimits(qjs: QuickJs, timeoutMs: Long) {
@@ -427,6 +526,7 @@ class QuickJsScriptEngine(
         private const val TAG = "QuickJsEngine"
         private const val MEMORY_LIMIT_BYTES = 64L * 1024 * 1024
         private const val MAX_STACK_BYTES = 1L * 1024 * 1024
+        private const val BATCH_PRECHECK_TIMEOUT_MS = 45_000L
         private const val BATCH_INDEX_TIMEOUT_MS = 60_000L
         private const val SINGLE_INDEX_TIMEOUT_MS = 600_000L
         private const val EPISODE_TIMEOUT_MS = 30_000L

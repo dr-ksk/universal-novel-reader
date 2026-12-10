@@ -602,6 +602,7 @@ class SiteAdapterManager(
 
         var pendingUnsupportedCount = 0
         val apiCandidates = mutableListOf<ApiCandidate>()
+        val jsBatchByAdapter = LinkedHashMap<Long, Pair<SiteAdapter, MutableList<Novel>>>()
         val syncQueue = mutableListOf<SyncQueueItem>()
 
         for (novel in allNovels) {
@@ -630,6 +631,10 @@ class SiteAdapterManager(
                         continue
                     }
                 }
+            } else if (scriptEngine.supportsBatchPrecheck(adapter.content)) {
+                val entry = jsBatchByAdapter.getOrPut(adapter.id) { adapter to mutableListOf() }
+                entry.second.add(novel)
+                continue
             }
             syncQueue.add(SyncQueueItem(novel = novel))
         }
@@ -682,10 +687,44 @@ class SiteAdapterManager(
                 unchangedNovelIds.addAll(uIds)
                 syncQueue.addAll(needSync)
             }
+        }
 
-            if (unchangedNovelIds.isNotEmpty()) {
-                repository.touchNovelsLastChecked(unchangedNovelIds, nowDb)
+        // 1b. JS checkBatch 対応アダプターの汎用一括事前チェック（QuickJS）
+        if (jsBatchByAdapter.isNotEmpty()) {
+            for ((adapter, adapterNovels) in jsBatchByAdapter.values) {
+                onProgress("一括事前確認中: ${adapter.name} (${adapterNovels.size}作品)")
+                val batchRes = scriptEngine.executeBatchPrecheck(
+                    urls = adapterNovels.map { it.topUrl },
+                    scriptContent = adapter.content
+                )
+                if (batchRes.isSuccess) {
+                    val returnedUrls = batchRes.getOrDefault(emptyList())
+                    val changedRaw = returnedUrls.toHashSet()
+                    val changedClean = returnedUrls.mapNotNull { UrlNormalizer.cleanUrl(it) }.toHashSet()
+                    var changedCount = 0
+                    var skippedCount = 0
+                    for (novel in adapterNovels) {
+                        val cleanTop = UrlNormalizer.cleanUrl(novel.topUrl)
+                        val needsSync = novel.topUrl in changedRaw || (cleanTop != null && cleanTop in changedClean)
+                        if (needsSync) {
+                            syncQueue.add(SyncQueueItem(novel = novel))
+                            changedCount++
+                        } else {
+                            unchangedNovelIds.add(novel.id)
+                            skippedCount++
+                        }
+                    }
+                    onProgress("一括事前確認完了: ${adapter.name} — 更新候補${changedCount}件 / スキップ${skippedCount}件")
+                } else {
+                    val errMsg = batchRes.exceptionOrNull()?.message ?: "不明なエラー"
+                    onProgress("一括事前確認フォールバック: ${adapter.name} ($errMsg)")
+                    adapterNovels.forEach { syncQueue.add(SyncQueueItem(novel = it)) }
+                }
             }
+        }
+
+        if (unchangedNovelIds.isNotEmpty()) {
+            repository.touchNovelsLastChecked(unchangedNovelIds, nowDb)
         }
 
         // 2. 更新が必要な作品・他サイト作品をドメイン別並列で同期（末尾ページ差分取得＋HTTP 304 高速スキップ対応）

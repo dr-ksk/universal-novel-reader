@@ -8,10 +8,16 @@ package com.example.universalnovelreader.engine
 object ScriptEngineRouting {
 
     private val explicitUseWebViewRegex = Regex("""(?i)\buse_?web_?view\s*:\s*true\b""")
+    private val checkBatchDeclRegex = Regex("""\bcheckBatch\s*[:(]""")
 
     fun hasExplicitUseWebViewFlag(scriptContent: String): Boolean {
         return explicitUseWebViewRegex.containsMatchIn(scriptContent) ||
             scriptContent.contains("@use-webview", ignoreCase = true)
+    }
+
+    fun supportsBatchPrecheck(scriptContent: String): Boolean {
+        return checkBatchDeclRegex.containsMatchIn(scriptContent) &&
+            !shouldUseWebViewForIndex(scriptContent)
     }
 
     fun shouldUseWebViewForIndex(scriptContent: String): Boolean {

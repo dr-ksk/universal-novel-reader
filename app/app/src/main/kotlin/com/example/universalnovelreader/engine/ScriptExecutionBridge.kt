@@ -154,6 +154,17 @@ class ScriptExecutionBridge(
         };
     """.trimIndent()
 
+    fun supportsBatchPrecheck(scriptContent: String): Boolean {
+        return ScriptEngineRouting.supportsBatchPrecheck(scriptContent)
+    }
+
+    suspend fun executeBatchPrecheck(
+        urls: List<String>,
+        scriptContent: String
+    ): Result<List<String>> {
+        return quickJsEngine.executeBatchPrecheck(urls, scriptContent)
+    }
+
     /**
      * 目次（小説トップ）ページを解析する（parseIndex または高速 checkIndexFast を実行）。
      * デフォルトは WebView を使わない QuickJS＋ネイティブJsoup エンジンで高速実行し、

@@ -46,7 +46,7 @@ fun SettingsScreen(
     val defaultSettings by viewModel.readerSettings.collectAsState()
     val autoSync by viewModel.autoSyncSettings.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
-    val statusMessage by viewModel.statusMessage.collectAsState()
+    val activityLogs by viewModel.activityLogs.collectAsState()
 
     var showImportTextDialog by remember { mutableStateOf(false) }
     var inputUrlText by remember { mutableStateOf("") }
@@ -172,6 +172,18 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
                     }
+                },
+                actions = {
+                    if (isLoading) {
+                        IconButton(
+                            onClick = { viewModel.navigateTo(Screen.ActivityLog(Screen.Settings)) }
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
                 }
             )
         },
@@ -182,18 +194,6 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (isLoading && statusMessage != null) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(
-                    text = statusMessage ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                )
-            }
-
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -336,6 +336,30 @@ fun SettingsScreen(
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+
+                // 動作ログ（リングバッファ最大200件）
+                ListItem(
+                    headlineContent = { Text("動作ログ") },
+                    supportingContent = {
+                        val latest = activityLogs.firstOrNull()
+                        Text(
+                            text = if (latest != null) {
+                                "${activityLogs.size}件・最新: ${latest.message}"
+                            } else {
+                                "更新チェックやインポートの履歴を確認できます"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingContent = { Icon(Icons.Default.ReceiptLong, contentDescription = null) },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        viewModel.navigateTo(Screen.ActivityLog(Screen.Settings))
+                    }
+                )
+
+                HorizontalDivider()
 
                 // セクション: URLリスト連携（軽量エクスポート／差分インポート）
                 Text(

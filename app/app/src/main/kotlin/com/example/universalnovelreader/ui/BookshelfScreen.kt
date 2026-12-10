@@ -41,7 +41,6 @@ fun BookshelfScreen(
     val adapters by viewModel.adapters.collectAsState()
     val displayConfig by viewModel.bookshelfDisplayConfig.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
-    val statusMessage by viewModel.statusMessage.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
@@ -115,27 +114,37 @@ fun BookshelfScreen(
                     Icon(Icons.Default.Add, contentDescription = "小説追加")
                 }
                 IconButton(
-                    enabled = !isLoading,
                     onClick = {
-                        viewModel.refreshAllNovels { res ->
-                            val totalAdded = res.updatedNovels.sumOf { it.addedEpisodes }
-                            val msg = buildString {
-                                append("${res.checkedCount}作品を確認")
-                                if (totalAdded > 0) {
-                                    append("・新着${totalAdded}話 (${res.updatedNovels.size}作品)")
-                                } else {
-                                    append("・新着なし")
+                        if (isLoading) {
+                            viewModel.navigateTo(Screen.ActivityLog(Screen.Bookshelf))
+                        } else {
+                            viewModel.refreshAllNovels { res ->
+                                val totalAdded = res.updatedNovels.sumOf { it.addedEpisodes }
+                                val msg = buildString {
+                                    append("${res.checkedCount}作品を確認")
+                                    if (totalAdded > 0) {
+                                        append("・新着${totalAdded}話 (${res.updatedNovels.size}作品)")
+                                    } else {
+                                        append("・新着なし")
+                                    }
+                                    if (res.errorCount > 0) {
+                                        append("・失敗${res.errorCount}件")
+                                    }
                                 }
-                                if (res.errorCount > 0) {
-                                    append("・失敗${res.errorCount}件")
-                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             }
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                         }
                     },
                     modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Default.Sync, contentDescription = "一括更新チェック")
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Default.Sync, contentDescription = "一括更新チェック")
+                    }
                 }
                 IconButton(
                     onClick = { viewModel.navigateTo(Screen.Settings) },
@@ -204,17 +213,6 @@ fun BookshelfScreen(
                         }
                     )
                 }
-            }
-
-            if (isLoading && statusMessage != null) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(
-                    text = statusMessage ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                )
             }
 
             if (novels.isEmpty()) {

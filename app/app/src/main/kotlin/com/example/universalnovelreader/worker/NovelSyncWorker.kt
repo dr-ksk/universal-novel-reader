@@ -19,6 +19,8 @@ import com.example.universalnovelreader.core.network.NativeHttpClient
 import com.example.universalnovelreader.core.parser.SiteAdapterManager
 import com.example.universalnovelreader.core.parser.UpdatedNovelSummary
 import com.example.universalnovelreader.data.db.NovelRepository
+import com.example.universalnovelreader.data.storage.ActivityLogLevel
+import com.example.universalnovelreader.data.storage.ActivityLogStore
 import com.example.universalnovelreader.data.storage.CacheManager
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,7 +53,10 @@ class NovelSyncWorker(
         val settings = AutoSyncManager.loadSettings(context)
 
         return try {
-            val batchResult = adapterManager.syncAllNovelsFast()
+            ActivityLogStore.log(context, "[定期更新] バックグラウンド更新チェックを開始")
+            val batchResult = adapterManager.syncAllNovelsFast { msg ->
+                ActivityLogStore.log(context, "[定期更新] $msg")
+            }
             val updatedList = batchResult.updatedNovels.map {
                 UpdatedNovelInfo(
                     novelId = it.novelId,
@@ -82,6 +87,11 @@ class NovelSyncWorker(
                 }
             }
             AutoSyncManager.recordLastSync(context, now, summary)
+            ActivityLogStore.log(
+                context,
+                "[定期更新] 完了: $summary",
+                if (batchResult.errorCount > 0) ActivityLogLevel.WARN else ActivityLogLevel.SUCCESS
+            )
 
             if (settings.notifyOnNewEpisodes && updatedList.isNotEmpty()) {
                 sendNewEpisodeNotification(context, updatedList)
@@ -90,6 +100,7 @@ class NovelSyncWorker(
             Result.success()
         } catch (e: Exception) {
             e.printStackTrace()
+            ActivityLogStore.log(context, "[定期更新] エラー: ${e.message ?: e.javaClass.simpleName}", ActivityLogLevel.ERROR)
             Result.retry()
         }
     }

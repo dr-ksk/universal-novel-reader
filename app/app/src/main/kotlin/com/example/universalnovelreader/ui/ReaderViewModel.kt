@@ -22,6 +22,9 @@ import com.example.universalnovelreader.data.model.EpisodeCacheData
 import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.model.ReaderSettings
 import com.example.universalnovelreader.data.model.SiteAdapter
+import com.example.universalnovelreader.data.storage.ActivityLogEntry
+import com.example.universalnovelreader.data.storage.ActivityLogLevel
+import com.example.universalnovelreader.data.storage.ActivityLogStore
 import com.example.universalnovelreader.data.storage.CacheManager
 import com.example.universalnovelreader.ui.bookshelf.BookshelfDisplayConfig
 import com.example.universalnovelreader.ui.bookshelf.BookshelfDisplayPrefs
@@ -54,6 +57,7 @@ sealed class Screen {
     object AdapterStudio : Screen()
     object AdapterMarket : Screen()
     data class AdapterEdit(val adapterId: Long? = null) : Screen()
+    data class ActivityLog(val returnTo: Screen = Screen.Settings) : Screen()
 }
 
 class ReaderViewModel(application: Application) : AndroidViewModel(application) {
@@ -125,11 +129,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     // キャッシュサイズ表示
     val cacheSizeText = MutableStateFlow("計算中...")
 
-    // ローディング状態
+    // ローディング状態・動作ログ
     val isLoading = MutableStateFlow(false)
     val statusMessage = MutableStateFlow<String?>(null)
+    val activityLogs: StateFlow<List<ActivityLogEntry>> = ActivityLogStore.logs
 
     init {
+        ActivityLogStore.init(application)
         viewModelScope.launch {
             val defaults = repository.getDefaultReaderSettings()
             _readerSettings.value = defaults
@@ -185,6 +191,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         _appUiSettings.value = AppUiPrefs.save(getApplication(), settings)
     }
 
+    fun clearActivityLogs() {
+        ActivityLogStore.clear(getApplication())
+    }
+
+    private fun recordLog(message: String, level: ActivityLogLevel = ActivityLogLevel.INFO) {
+        ActivityLogStore.log(getApplication(), message, level)
+    }
+
     fun updateCacheSize() {
         viewModelScope.launch {
             cacheSizeText.value = cacheManager.getCacheSizeFormatted()
@@ -225,7 +239,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             isLoading.value = true
             statusMessage.value = "URLを確認・目次情報を取得中..."
+            recordLog("URL登録開始: $url")
             val result = adapterManager.registerOrSyncUrl(url)
+            val titleLabel = result.novel?.title?.ifBlank { url } ?: url
+            when (result.status) {
+                com.example.universalnovelreader.core.parser.UrlRegistrationStatus.SYNCED ->
+                    recordLog("URL登録完了: $titleLabel", ActivityLogLevel.SUCCESS)
+                com.example.universalnovelreader.core.parser.UrlRegistrationStatus.ALREADY_EXISTS ->
+                    recordLog("登録済みURL: $titleLabel")
+                com.example.universalnovelreader.core.parser.UrlRegistrationStatus.PENDING_UNSUPPORTED ->
+                    recordLog("未対応サイトのため保留登録: $url", ActivityLogLevel.WARN)
+                com.example.universalnovelreader.core.parser.UrlRegistrationStatus.SYNC_FAILED ->
+                    recordLog("URL登録失敗: $url (${result.errorMessage ?: "不明"})", ActivityLogLevel.ERROR)
+            }
             loadBookshelf()
             isLoading.value = false
             statusMessage.value = null
@@ -262,18 +288,25 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             isLoading.value = true
             statusMessage.value = "URLリストを解析中..."
+            recordLog("URLリスト取り込みを開始")
             val summary = try {
                 csvSyncManager.importUrlsAndSync(
                     rawText = rawText,
                     adapterManager = adapterManager
                 ) { current, total, url ->
-                    statusMessage.value = "取り込み・自動同期中 ($current/$total): $url"
+                    val msg = "取り込み・同期中 ($current/$total): $url"
+                    statusMessage.value = msg
+                    recordLog(msg)
                 }
             } finally {
                 loadBookshelf()
                 isLoading.value = false
                 statusMessage.value = null
             }
+            recordLog(
+                "URLリスト取り込み完了: 同期${summary.syncedCount}件 / 既存${summary.skippedExistingCount}件 / 保留${summary.pendingUnsupportedUrls.size}件 / 失敗${summary.failedItems.size}件",
+                if (summary.failedItems.isNotEmpty()) ActivityLogLevel.WARN else ActivityLogLevel.SUCCESS
+            )
             onComplete(summary)
         }
     }
@@ -355,7 +388,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             isLoading.value = true
             statusMessage.value = "目次を更新中..."
-            adapterManager.syncNovelIndex(novel.topUrl)
+            recordLog("目次更新開始: ${novel.title}")
+            val beforeCount = novel.lastEpisodeIndex
+            val res = adapterManager.syncNovelIndex(novel.topUrl)
+            res.onSuccess { updated ->
+                val diff = updated.lastEpisodeIndex - beforeCount
+                val detail = if (diff > 0) "+${diff}話（全${updated.lastEpisodeIndex}話）" else "変化なし（全${updated.lastEpisodeIndex}話）"
+                recordLog("目次更新完了: ${updated.title} — $detail", ActivityLogLevel.SUCCESS)
+            }.onFailure { err ->
+                recordLog("目次更新失敗: ${novel.title} (${err.message ?: "不明"})", ActivityLogLevel.ERROR)
+            }
             loadNovelDetail(novel.id)
             loadBookshelf()
             isLoading.value = false
@@ -364,22 +406,34 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 本棚全作品の高速一括更新チェック（公式API一括差分チェック＋ドメイン別並列同期）
+     * 本棚全作品の高速一括更新チェック（公式API・JS checkBatch一括差分チェック＋ドメイン別並列同期）
      */
     fun refreshAllNovels(onComplete: ((BatchSyncResult) -> Unit)? = null) {
         if (isLoading.value) return
         viewModelScope.launch {
             isLoading.value = true
             statusMessage.value = "更新チェックを準備中..."
+            recordLog("本棚の一括更新チェックを開始")
             val result = try {
                 adapterManager.syncAllNovelsFast { msg ->
                     statusMessage.value = msg
+                    recordLog(msg)
                 }
             } finally {
                 loadBookshelf()
                 isLoading.value = false
                 statusMessage.value = null
             }
+            val totalAdded = result.updatedNovels.sumOf { it.addedEpisodes }
+            val summaryMsg = buildString {
+                append("一括更新完了: ${result.checkedCount}作品確認")
+                if (totalAdded > 0) append(" / 新着${totalAdded}話(${result.updatedNovels.size}作品)")
+                else append(" / 新着なし")
+                val fast = result.apiSkippedUnchangedCount + result.httpNotModifiedCount
+                if (fast > 0) append(" / 高速スキップ${fast}件")
+                if (result.errorCount > 0) append(" / 失敗${result.errorCount}件")
+            }
+            recordLog(summaryMsg, if (result.errorCount > 0) ActivityLogLevel.WARN else ActivityLogLevel.SUCCESS)
             onComplete?.invoke(result)
         }
     }
