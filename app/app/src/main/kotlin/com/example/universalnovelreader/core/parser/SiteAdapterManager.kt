@@ -378,8 +378,12 @@ class SiteAdapterManager(
 
                 Result.success(SyncIndexOutcome(novel = novel, wasNotModified = false))
             } else {
-                // JavaScript形式アダプターの実行
-                val jsResult = scriptEngine.executeIndexScript(topUrl, adapter.content)
+                // JavaScript形式アダプターの実行（allowConditionalCache=true が一括更新・定期更新）
+                val jsResult = scriptEngine.executeIndexScript(
+                    url = topUrl,
+                    scriptContent = adapter.content,
+                    isBatchSync = allowConditionalCache
+                )
                 if (jsResult.isSuccess) {
                     val wasNotModified = jsResult.getOrDefault(false)
                     val novel = repository.findNovelByNormalizedUrl(topUrl)

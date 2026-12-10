@@ -5,8 +5,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.universalnovelreader.core.network.NativeHttpClient
@@ -16,12 +16,12 @@ import com.example.universalnovelreader.data.storage.CacheManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.util.Collections
 import kotlin.coroutines.resume
 
 class ScriptExecutionBridge(
@@ -31,29 +31,103 @@ class ScriptExecutionBridge(
     private val httpClient: NativeHttpClient
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    private data class BackgroundIndexTask(
-        val topUrl: String,
-        val scriptContent: String
-    )
+    /**
+     * 使い回し可能な about:blank ヘッドレス WebView ホルダー。
+     * 多作品の一括チェックで WebView を毎回生成・破棄すると Chromium レンダラー詰まりや
+     * ConnectivityService コールバック過多で停止するため、1つの WebView を安全に再利用する。
+     */
+    private inner class ReusableBlankWebView {
+        private var webView: WebView? = null
+        private var ready: Boolean = false
+        var onIndexSaved: ((String, Boolean) -> Unit)? = null
+        var onError: ((String) -> Unit)? = null
 
-    private val backgroundQueue = Channel<BackgroundIndexTask>(Channel.UNLIMITED)
-    private val queuedTopUrls = Collections.synchronizedSet(mutableSetOf<String>())
+        @SuppressLint("SetJavaScriptEnabled")
+        suspend fun ensureReady(): WebView = withContext(Dispatchers.Main) {
+            val existing = webView
+            if (existing != null && ready) {
+                return@withContext existing
+            }
+            destroy()
+            suspendCancellableCoroutine { cont ->
+                val wv = WebView(context)
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    loadsImagesAutomatically = false
+                    blockNetworkImage = true
+                    userAgentString = DEFAULT_UA
+                }
+                val bridge = AppBridge(
+                    repository = repository,
+                    cacheManager = cacheManager,
+                    httpClient = httpClient,
+                    scope = scope,
+                    onIndexSaved = { url, notMod -> onIndexSaved?.invoke(url, notMod) },
+                    onError = { err -> onError?.invoke(err) },
+                    onHttpGetAsyncResult = { reqId, body ->
+                        mainHandler.post {
+                            if (webView !== wv) return@post
+                            try {
+                                wv.evaluateJavascript(
+                                    "window.__unrResolveHttp(${JSONObject.quote(reqId)}, ${JSONObject.quote(body)});",
+                                    null
+                                )
+                            } catch (e: Exception) {
+                                android.util.Log.w("HeadlessJS", "httpGetAsync callback skipped: ${e.message}")
+                            }
+                        }
+                    }
+                )
+                wv.addJavascriptInterface(bridge, "AppBridge")
+                wv.webChromeClient = consoleLoggerClient()
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (!ready && webView === wv) {
+                            ready = true
+                            if (cont.isActive) cont.resume(wv)
+                        }
+                    }
 
-    init {
-        // バックグラウンド後続タスク（afterIndexSaved）を 1 作品ずつ直列実行するワーカー
-        scope.launch(Dispatchers.Default) {
-            for (task in backgroundQueue) {
-                try {
-                    runBackgroundAfterIndexTask(task)
-                } catch (e: Exception) {
-                    android.util.Log.w("HeadlessJS", "Background task error for ${task.topUrl}: ${e.message}")
-                } finally {
-                    queuedTopUrls.remove(task.topUrl)
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        android.util.Log.w("HeadlessJS", "Reusable WebView render process gone; resetting")
+                        val errCb = onError
+                        destroy()
+                        errCb?.invoke("WebView renderer restarted")
+                        return true
+                    }
+                }
+                webView = wv
+                wv.loadUrl("about:blank")
+            }
+        }
+
+        fun resetCallbacks() {
+            onIndexSaved = null
+            onError = null
+        }
+
+        fun destroy() {
+            val old = webView
+            webView = null
+            ready = false
+            resetCallbacks()
+            if (old != null) {
+                mainHandler.post {
+                    try {
+                        old.destroy()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
     }
+
+    private val fastIndexMutex = Mutex()
+    private val fastIndexWebView = ReusableBlankWebView()
 
     private val asyncHelperJs = """
         window.__unrHttpCbs = window.__unrHttpCbs || {};
@@ -80,222 +154,290 @@ class ScriptExecutionBridge(
     """.trimIndent()
 
     /**
-     * 目次（小説トップ）ページをロードし、スクリプトの parseIndex（または高速 checkIndexFast）を実行する。
-     * スクリプトに afterIndexSaved が定義されている場合は、完了後にUIをブロックせず直列バックグラウンドキューへ自動登録する。
+     * 目次（小説トップ）ページを解析する（parseIndex または高速 checkIndexFast を実行）。
+     * @param isBatchSync true = 本棚一括更新・定期更新（軽量チェック優先）、false = 1作品の手動更新・新規登録
      * @return Result<Boolean> (true = 変更なしスキップ / false = 目次更新あり)
      */
-    suspend fun executeIndexScript(url: String, scriptContent: String): Result<Boolean> = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { continuation ->
-            var webView: WebView? = null
-            fun cleanup() {
-                Handler(Looper.getMainLooper()).post {
-                    webView?.destroy()
-                    webView = null
-                }
-            }
-
-            val useFastCheck = scriptContent.contains("checkIndexFast")
-
-            createHeadlessWebView(
-                onIndexSaved = { savedUrl, wasNotModified ->
-                    if (continuation.isActive) {
-                        continuation.resume(Result.success(wasNotModified))
-                        cleanup()
-                        if (scriptContent.contains("afterIndexSaved")) {
-                            enqueueBackgroundTask(savedUrl, scriptContent)
-                        }
-                    }
-                },
-                onError = { err ->
-                    if (continuation.isActive) {
-                        continuation.resume(Result.failure(Exception(err)))
-                        cleanup()
-                    }
-                }
-            ) { wv ->
-                webView = wv
-                var executed = false
-                wv.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                        super.onPageFinished(view, loadedUrl)
-                        if (executed) return
-                        executed = true
-                        val targetUrlJs = JSONObject.quote(url)
-                        val jsCode = if (useFastCheck) {
-                            """
-                                (async function() {
-                                    try {
-                                        $asyncHelperJs
-                                        $scriptContent
-                                        if (typeof SiteAdapter !== 'undefined' && typeof SiteAdapter.checkIndexFast === 'function') {
-                                            await SiteAdapter.checkIndexFast($targetUrlJs);
-                                        } else if (typeof SiteAdapter !== 'undefined' && SiteAdapter.parseIndex) {
-                                            var fetchedHtml = await window.AppBridgeAsync.httpGet($targetUrlJs);
-                                            await SiteAdapter.parseIndex(fetchedHtml, $targetUrlJs);
-                                        }
-                                    } catch(e) {
-                                        console.error("checkIndexFast error: " + e.message);
-                                    }
-                                })();
-                            """.trimIndent()
-                        } else {
-                            """
-                                (async function() {
-                                    try {
-                                        $asyncHelperJs
-                                        $scriptContent
-                                        if (typeof SiteAdapter !== 'undefined' && SiteAdapter.parseIndex) {
-                                            await SiteAdapter.parseIndex(document.documentElement.outerHTML, $targetUrlJs);
-                                        }
-                                    } catch(e) {
-                                        console.error("parseIndex error: " + e.message);
-                                    }
-                                })();
-                            """.trimIndent()
-                        }
-                        view?.evaluateJavascript(jsCode, null)
-                    }
-                }
-                wv.loadUrl(if (useFastCheck) "about:blank" else url)
-            }
-        }
-    }
-
-    private fun enqueueBackgroundTask(topUrl: String, scriptContent: String) {
-        if (queuedTopUrls.add(topUrl)) {
-            backgroundQueue.trySend(BackgroundIndexTask(topUrl, scriptContent))
-        }
-    }
-
-    private suspend fun runBackgroundAfterIndexTask(task: BackgroundIndexTask) = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine<Unit> { continuation ->
-            var webView: WebView? = null
-            fun finishOnce() {
-                if (continuation.isActive) {
-                    continuation.resume(Unit)
-                    Handler(Looper.getMainLooper()).post {
-                        webView?.destroy()
-                        webView = null
-                    }
-                }
-            }
-
-            createHeadlessWebView(
-                onBackgroundTaskFinished = { finishOnce() },
-                onError = { err ->
-                    android.util.Log.w("HeadlessJS", "afterIndexSaved error: $err")
-                }
-            ) { wv ->
-                webView = wv
-                var executed = false
-                wv.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                        super.onPageFinished(view, loadedUrl)
-                        if (executed) return
-                        executed = true
-                        val targetUrlJs = JSONObject.quote(task.topUrl)
-                        val jsCode = """
-                            (async function() {
-                                try {
-                                    $asyncHelperJs
-                                    ${task.scriptContent}
-                                    if (typeof SiteAdapter !== 'undefined' && typeof SiteAdapter.afterIndexSaved === 'function') {
-                                        await SiteAdapter.afterIndexSaved($targetUrlJs);
-                                    }
-                                } catch(e) {
-                                    console.error("afterIndexSaved error: " + e.message);
-                                } finally {
-                                    window.AppBridge.finishBackgroundTask();
-                                }
-                            })();
-                        """.trimIndent()
-                        view?.evaluateJavascript(jsCode, null)
-                    }
-                }
-                wv.loadUrl("about:blank")
-            }
+    suspend fun executeIndexScript(
+        url: String,
+        scriptContent: String,
+        isBatchSync: Boolean = false
+    ): Result<Boolean> {
+        val useFastCheck = scriptContent.contains("checkIndexFast")
+        return if (useFastCheck) {
+            executeFastIndexReusable(url, scriptContent, isBatchSync)
+        } else {
+            executeFullIndexOneShot(url, scriptContent, isBatchSync)
         }
     }
 
     /**
-     * 各話本文ページをロードし、スクリプトの parseEpisode を実行してキャッシュ保存させる
+     * checkIndexFast 対応スクリプトを、使い回し WebView 上で安全・高速に実行する
      */
-    suspend fun executeEpisodeScript(episodeUrl: String, scriptContent: String): Result<Unit> = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { continuation ->
-            var webView: WebView? = null
-            fun cleanup() {
-                Handler(Looper.getMainLooper()).post {
-                    webView?.destroy()
-                    webView = null
-                }
-            }
+    private suspend fun executeFastIndexReusable(
+        url: String,
+        scriptContent: String,
+        isBatchSync: Boolean
+    ): Result<Boolean> = fastIndexMutex.withLock {
+        val timeoutMs = if (isBatchSync) BATCH_INDEX_TIMEOUT_MS else SINGLE_INDEX_TIMEOUT_MS
+        val result = withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.Main) {
+                val wv = fastIndexWebView.ensureReady()
+                suspendCancellableCoroutine<Result<Boolean>> { continuation ->
+                    fastIndexWebView.onIndexSaved = { _, wasNotModified ->
+                        fastIndexWebView.resetCallbacks()
+                        if (continuation.isActive) {
+                            continuation.resume(Result.success(wasNotModified))
+                        }
+                    }
+                    fastIndexWebView.onError = { err ->
+                        fastIndexWebView.resetCallbacks()
+                        if (continuation.isActive) {
+                            continuation.resume(Result.failure(Exception(err)))
+                        }
+                    }
+                    continuation.invokeOnCancellation {
+                        fastIndexWebView.resetCallbacks()
+                    }
 
-            createHeadlessWebView(
-                onEpisodeSaved = { savedEpisodeUrl ->
-                    if (continuation.isActive) {
-                        continuation.resume(Result.success(Unit))
-                        cleanup()
-                    }
-                },
-                onEpisodeLocked = { lockedUrl, reason ->
-                    if (continuation.isActive) {
-                        continuation.resume(Result.failure(EpisodeLockedException(reason, lockedUrl)))
-                        cleanup()
-                    }
-                },
-                onError = { err ->
-                    if (continuation.isActive) {
-                        continuation.resume(Result.failure(Exception(err)))
-                        cleanup()
-                    }
-                }
-            ) { wv ->
-                webView = wv
-                var executed = false
-                wv.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                        super.onPageFinished(view, loadedUrl)
-                        if (executed) return
-                        executed = true
-                        val targetEpUrlJs = JSONObject.quote(episodeUrl)
-                        val jsCode = """
-                            (async function() {
-                                try {
-                                    $asyncHelperJs
-                                    $scriptContent
-                                    if (typeof SiteAdapter !== 'undefined' && SiteAdapter.parseEpisode) {
-                                        await SiteAdapter.parseEpisode(document.documentElement.outerHTML, $targetEpUrlJs);
-                                    }
-                                } catch(e) {
-                                    console.error("parseEpisode error: " + e.message);
+                    val targetUrlJs = JSONObject.quote(url)
+                    val batchFlagJs = if (isBatchSync) "true" else "false"
+                    val jsCode = """
+                        (async function() {
+                            try {
+                                $asyncHelperJs
+                                $scriptContent
+                                if (typeof SiteAdapter !== 'undefined' && typeof SiteAdapter.checkIndexFast === 'function') {
+                                    await SiteAdapter.checkIndexFast($targetUrlJs, $batchFlagJs);
+                                } else if (typeof SiteAdapter !== 'undefined' && SiteAdapter.parseIndex) {
+                                    var fetchedHtml = await window.AppBridgeAsync.httpGet($targetUrlJs);
+                                    await SiteAdapter.parseIndex(fetchedHtml, $targetUrlJs, $batchFlagJs);
+                                } else {
+                                    window.AppBridge.reportScriptError("SiteAdapter.checkIndexFast / parseIndex が見つかりません");
                                 }
-                            })();
-                        """.trimIndent()
-                        view?.evaluateJavascript(jsCode, null)
+                            } catch(e) {
+                                console.error("checkIndexFast error: " + e.message);
+                                window.AppBridge.reportScriptError("checkIndexFast error: " + (e && e.message ? e.message : String(e)));
+                            }
+                        })();
+                    """.trimIndent()
+                    wv.evaluateJavascript(jsCode, null)
+                }
+            }
+        }
+        if (result == null) {
+            android.util.Log.w("HeadlessJS", "executeFastIndexReusable timed out for $url; resetting WebView")
+            fastIndexWebView.destroy()
+            Result.failure(Exception("目次チェックがタイムアウトしました"))
+        } else {
+            result
+        }
+    }
+
+    /**
+     * 従来型の parseIndex（ページ実ロードが必要なJS定義）を 1 回限り WebView で実行
+     */
+    private suspend fun executeFullIndexOneShot(
+        url: String,
+        scriptContent: String,
+        isBatchSync: Boolean
+    ): Result<Boolean> {
+        var activeWebView: WebView? = null
+        fun cleanup() {
+            val target = activeWebView
+            activeWebView = null
+            if (target != null) {
+                mainHandler.post {
+                    try {
+                        target.destroy()
+                    } catch (_: Exception) {
                     }
                 }
-                wv.loadUrl(episodeUrl)
             }
+        }
+
+        val timeoutMs = if (isBatchSync) BATCH_FULL_INDEX_TIMEOUT_MS else SINGLE_INDEX_TIMEOUT_MS
+        val result = withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine<Result<Boolean>> { continuation ->
+                    createOneShotHeadlessWebView(
+                        onIndexSaved = { _, wasNotModified ->
+                            if (continuation.isActive) {
+                                continuation.resume(Result.success(wasNotModified))
+                                cleanup()
+                            }
+                        },
+                        onError = { err ->
+                            if (continuation.isActive) {
+                                continuation.resume(Result.failure(Exception(err)))
+                                cleanup()
+                            }
+                        }
+                    ) { wv ->
+                        activeWebView = wv
+                        var executed = false
+                        wv.webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                super.onPageFinished(view, loadedUrl)
+                                if (executed) return
+                                executed = true
+                                val targetUrlJs = JSONObject.quote(url)
+                                val batchFlagJs = if (isBatchSync) "true" else "false"
+                                val jsCode = """
+                                    (async function() {
+                                        try {
+                                            $asyncHelperJs
+                                            $scriptContent
+                                            if (typeof SiteAdapter !== 'undefined' && SiteAdapter.parseIndex) {
+                                                await SiteAdapter.parseIndex(document.documentElement.outerHTML, $targetUrlJs, $batchFlagJs);
+                                            } else {
+                                                window.AppBridge.reportScriptError("SiteAdapter.parseIndex が見つかりません");
+                                            }
+                                        } catch(e) {
+                                            console.error("parseIndex error: " + e.message);
+                                            window.AppBridge.reportScriptError("parseIndex error: " + (e && e.message ? e.message : String(e)));
+                                        }
+                                    })();
+                                """.trimIndent()
+                                view?.evaluateJavascript(jsCode, null)
+                            }
+
+                            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                if (continuation.isActive) {
+                                    continuation.resume(Result.failure(Exception("WebView renderer exited")))
+                                }
+                                cleanup()
+                                return true
+                            }
+                        }
+                        wv.loadUrl(url)
+                    }
+                }
+            }
+        }
+        return if (result == null) {
+            cleanup()
+            Result.failure(Exception("目次取得がタイムアウトしました"))
+        } else {
+            result
+        }
+    }
+
+    /**
+     * 各話本文ページをロードし、スクリプトの parseEpisode を実行してキャッシュ保存させる（30秒タイムアウト付き）
+     */
+    suspend fun executeEpisodeScript(episodeUrl: String, scriptContent: String): Result<Unit> {
+        var activeWebView: WebView? = null
+        fun cleanup() {
+            val target = activeWebView
+            activeWebView = null
+            if (target != null) {
+                mainHandler.post {
+                    try {
+                        target.destroy()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        val result = withTimeoutOrNull(EPISODE_TIMEOUT_MS) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine<Result<Unit>> { continuation ->
+                    createOneShotHeadlessWebView(
+                        onEpisodeSaved = { _ ->
+                            if (continuation.isActive) {
+                                continuation.resume(Result.success(Unit))
+                                cleanup()
+                            }
+                        },
+                        onEpisodeLocked = { lockedUrl, reason ->
+                            if (continuation.isActive) {
+                                continuation.resume(Result.failure(EpisodeLockedException(reason, lockedUrl)))
+                                cleanup()
+                            }
+                        },
+                        onError = { err ->
+                            if (continuation.isActive) {
+                                continuation.resume(Result.failure(Exception(err)))
+                                cleanup()
+                            }
+                        }
+                    ) { wv ->
+                        activeWebView = wv
+                        var executed = false
+                        wv.webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                super.onPageFinished(view, loadedUrl)
+                                if (executed) return
+                                executed = true
+                                val targetEpUrlJs = JSONObject.quote(episodeUrl)
+                                val jsCode = """
+                                    (async function() {
+                                        try {
+                                            $asyncHelperJs
+                                            $scriptContent
+                                            if (typeof SiteAdapter !== 'undefined' && SiteAdapter.parseEpisode) {
+                                                await SiteAdapter.parseEpisode(document.documentElement.outerHTML, $targetEpUrlJs);
+                                            } else {
+                                                window.AppBridge.reportScriptError("SiteAdapter.parseEpisode が見つかりません");
+                                            }
+                                        } catch(e) {
+                                            console.error("parseEpisode error: " + e.message);
+                                            window.AppBridge.reportScriptError("parseEpisode error: " + (e && e.message ? e.message : String(e)));
+                                        }
+                                    })();
+                                """.trimIndent()
+                                view?.evaluateJavascript(jsCode, null)
+                            }
+
+                            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                if (continuation.isActive) {
+                                    continuation.resume(Result.failure(Exception("WebView renderer exited")))
+                                }
+                                cleanup()
+                                return true
+                            }
+                        }
+                        wv.loadUrl(episodeUrl)
+                    }
+                }
+            }
+        }
+        return if (result == null) {
+            cleanup()
+            Result.failure(Exception("本文取得がタイムアウトしました"))
+        } else {
+            result
+        }
+    }
+
+    private fun consoleLoggerClient(): WebChromeClient = object : WebChromeClient() {
+        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+            consoleMessage?.let {
+                android.util.Log.d("HeadlessJS", "[${it.messageLevel()}] ${it.message()} (${it.sourceId()}:${it.lineNumber()})")
+            }
+            return super.onConsoleMessage(consoleMessage)
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createHeadlessWebView(
+    private fun createOneShotHeadlessWebView(
         onIndexSaved: ((String, Boolean) -> Unit)? = null,
         onEpisodeSaved: ((String) -> Unit)? = null,
         onEpisodeLocked: ((String, String) -> Unit)? = null,
         onError: ((String) -> Unit)? = null,
-        onBackgroundTaskFinished: (() -> Unit)? = null,
         onReady: (WebView) -> Unit
     ) {
         val webView = WebView(context)
         var isDestroyed = false
-        val settings = webView.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.loadsImagesAutomatically = false
-        settings.blockNetworkImage = true
-        settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            loadsImagesAutomatically = false
+            blockNetworkImage = true
+            userAgentString = DEFAULT_UA
+        }
 
         val bridge = AppBridge(
             repository = repository,
@@ -315,10 +457,11 @@ class ScriptExecutionBridge(
                 onEpisodeLocked?.invoke(lockedUrl, reason)
             },
             onError = { err ->
+                isDestroyed = true
                 onError?.invoke(err)
             },
             onHttpGetAsyncResult = { reqId, body ->
-                Handler(Looper.getMainLooper()).post {
+                mainHandler.post {
                     if (isDestroyed) return@post
                     try {
                         val js = "window.__unrResolveHttp(${JSONObject.quote(reqId)}, ${JSONObject.quote(body)});"
@@ -327,23 +470,20 @@ class ScriptExecutionBridge(
                         android.util.Log.w("HeadlessJS", "httpGetAsync callback skipped: ${e.message}")
                     }
                 }
-            },
-            onBackgroundTaskFinished = {
-                isDestroyed = true
-                onBackgroundTaskFinished?.invoke()
             }
         )
         webView.addJavascriptInterface(bridge, "AppBridge")
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                consoleMessage?.let {
-                    android.util.Log.d("HeadlessJS", "[${it.messageLevel()}] ${it.message()} (${it.sourceId()}:${it.lineNumber()})")
-                }
-                return super.onConsoleMessage(consoleMessage)
-            }
-        }
+        webView.webChromeClient = consoleLoggerClient()
 
         onReady(webView)
+    }
+
+    companion object {
+        private const val DEFAULT_UA =
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        private const val BATCH_INDEX_TIMEOUT_MS = 60_000L
+        private const val BATCH_FULL_INDEX_TIMEOUT_MS = 90_000L
+        private const val SINGLE_INDEX_TIMEOUT_MS = 600_000L
+        private const val EPISODE_TIMEOUT_MS = 30_000L
     }
 }

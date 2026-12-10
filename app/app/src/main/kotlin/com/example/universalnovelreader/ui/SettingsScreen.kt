@@ -168,7 +168,6 @@ fun SettingsScreen(
                 title = { Text("設定・データ管理", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(
-                        enabled = !isLoading,
                         onClick = { viewModel.navigateTo(Screen.Bookshelf) }
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
@@ -188,7 +187,8 @@ fun SettingsScreen(
                 Text(
                     text = statusMessage ?: "",
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
+                    maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
@@ -349,7 +349,7 @@ fun SettingsScreen(
                     headlineContent = { Text("URLリストをエクスポート (.txt)") },
                     supportingContent = { Text("本棚のURLのみを1行1URLで保存先（Google Drive等）へ書き出します") },
                     leadingContent = { Icon(Icons.Default.FileDownload, contentDescription = null) },
-                    modifier = Modifier.clickable(enabled = !isLoading) {
+                    modifier = Modifier.clickable {
                         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
                         urlExportLauncher.launch("novel_urls_$stamp.txt")
                     }
@@ -359,8 +359,12 @@ fun SettingsScreen(
                     headlineContent = { Text("URLファイルからインポート (.txt / .csv)") },
                     supportingContent = { Text("Google Driveや端末のURL一覧から差分取り込み＆自動同期します") },
                     leadingContent = { Icon(Icons.Default.FileUpload, contentDescription = null) },
-                    modifier = Modifier.clickable(enabled = !isLoading) {
-                        urlImportPickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                    modifier = Modifier.clickable {
+                        if (isLoading) {
+                            Toast.makeText(context, "更新処理の実行中です。完了後にもう一度お試しください", Toast.LENGTH_SHORT).show()
+                        } else {
+                            urlImportPickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                        }
                     }
                 )
 
@@ -368,8 +372,12 @@ fun SettingsScreen(
                     headlineContent = { Text("URLテキストを直接貼り付け") },
                     supportingContent = { Text("URL一覧テキストを貼り付けて差分取り込み＆自動同期します") },
                     leadingContent = { Icon(Icons.Default.ContentPaste, contentDescription = null) },
-                    modifier = Modifier.clickable(enabled = !isLoading) {
-                        showImportTextDialog = true
+                    modifier = Modifier.clickable {
+                        if (isLoading) {
+                            Toast.makeText(context, "更新処理の実行中です。完了後にもう一度お試しください", Toast.LENGTH_SHORT).show()
+                        } else {
+                            showImportTextDialog = true
+                        }
                     }
                 )
 
@@ -387,8 +395,12 @@ fun SettingsScreen(
                     headlineContent = { Text("フルバックアップを作成 (.zip)") },
                     supportingContent = { Text("本棚・既読状態・サイト定義・設定（＋任意で本文キャッシュ）を丸ごと保存します") },
                     leadingContent = { Icon(Icons.Default.Backup, contentDescription = null) },
-                    modifier = Modifier.clickable(enabled = !isLoading) {
-                        showFullBackupDialog = true
+                    modifier = Modifier.clickable {
+                        if (isLoading) {
+                            Toast.makeText(context, "更新処理の実行中です。完了後にもう一度お試しください", Toast.LENGTH_SHORT).show()
+                        } else {
+                            showFullBackupDialog = true
+                        }
                     }
                 )
 
@@ -396,10 +408,14 @@ fun SettingsScreen(
                     headlineContent = { Text("フルバックアップから復元 (.zip)") },
                     supportingContent = { Text("Google Driveや端末のZIPファイルからアプリデータを完全復元します") },
                     leadingContent = { Icon(Icons.Default.Restore, contentDescription = null) },
-                    modifier = Modifier.clickable(enabled = !isLoading) {
-                        fullBackupRestorePickerLauncher.launch(
-                            arrayOf("application/zip", "application/octet-stream", "*/*")
-                        )
+                    modifier = Modifier.clickable {
+                        if (isLoading) {
+                            Toast.makeText(context, "更新処理の実行中です。完了後にもう一度お試しください", Toast.LENGTH_SHORT).show()
+                        } else {
+                            fullBackupRestorePickerLauncher.launch(
+                                arrayOf("application/zip", "application/octet-stream", "*/*")
+                            )
+                        }
                     }
                 )
 
@@ -433,7 +449,7 @@ fun SettingsScreen(
                     },
                     leadingContent = { Icon(Icons.Default.Tune, contentDescription = null) },
                     trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                    modifier = Modifier.clickable(enabled = !isLoading) {
+                    modifier = Modifier.clickable {
                         viewModel.navigateTo(Screen.DefaultReaderSettings)
                     }
                 )
@@ -458,9 +474,13 @@ fun SettingsScreen(
                     headlineContent = { Text("全キャッシュをクリア") },
                     supportingContent = { Text("保存済みの全本文・画像を削除します（本棚情報は残ります）") },
                     leadingContent = { Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                    modifier = Modifier.clickable(enabled = !isLoading) {
-                        viewModel.clearAllCache()
-                        Toast.makeText(context, "キャッシュを削除しました", Toast.LENGTH_SHORT).show()
+                    modifier = Modifier.clickable {
+                        if (isLoading) {
+                            Toast.makeText(context, "更新処理の実行中です。完了後にもう一度お試しください", Toast.LENGTH_SHORT).show()
+                        } else {
+                            viewModel.clearAllCache()
+                            Toast.makeText(context, "キャッシュを削除しました", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 )
 
@@ -478,7 +498,7 @@ fun SettingsScreen(
                     headlineContent = { Text("サイト定義管理 (Adapter Studio)") },
                     supportingContent = { Text("YAML / JS によるサイト別解析ルールの追加・編集") },
                     leadingContent = { Icon(Icons.Default.Extension, contentDescription = null) },
-                    modifier = Modifier.clickable(enabled = !isLoading) {
+                    modifier = Modifier.clickable {
                         viewModel.navigateTo(Screen.AdapterStudio)
                     }
                 )

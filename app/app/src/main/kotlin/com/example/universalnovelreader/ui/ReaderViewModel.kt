@@ -238,11 +238,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun exportUrlList(targetUri: Uri, onComplete: (Result<Int>) -> Unit) {
         viewModelScope.launch {
-            isLoading.value = true
-            statusMessage.value = "URLリストを書き出し中..."
+            val manageGlobalLoading = !isLoading.value
+            if (manageGlobalLoading) {
+                isLoading.value = true
+                statusMessage.value = "URLリストを書き出し中..."
+            }
             val result = csvSyncManager.exportUrlListToUri(targetUri)
-            isLoading.value = false
-            statusMessage.value = null
+            if (manageGlobalLoading) {
+                isLoading.value = false
+                statusMessage.value = null
+            }
             onComplete(result)
         }
     }
