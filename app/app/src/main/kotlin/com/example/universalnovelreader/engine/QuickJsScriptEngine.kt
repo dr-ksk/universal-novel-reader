@@ -541,7 +541,7 @@ class QuickJsScriptEngine(
         private const val MAX_STACK_BYTES = 1L * 1024 * 1024
         private const val BATCH_PRECHECK_TIMEOUT_MS = 45_000L
         private const val BATCH_INDEX_TIMEOUT_MS = 60_000L
-        private const val SINGLE_INDEX_TIMEOUT_MS = 600_000L
+        private const val SINGLE_INDEX_TIMEOUT_MS = 7_200_000L
         private const val EPISODE_TIMEOUT_MS = 30_000L
     }
 }

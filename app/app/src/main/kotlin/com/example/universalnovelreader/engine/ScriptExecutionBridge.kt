@@ -505,7 +505,7 @@ class ScriptExecutionBridge(
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         private const val BATCH_INDEX_TIMEOUT_MS = 60_000L
         private const val BATCH_FULL_INDEX_TIMEOUT_MS = 90_000L
-        private const val SINGLE_INDEX_TIMEOUT_MS = 600_000L
+        private const val SINGLE_INDEX_TIMEOUT_MS = 7_200_000L
         private const val EPISODE_TIMEOUT_MS = 30_000L
     }
 }
