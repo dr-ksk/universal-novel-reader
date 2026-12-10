@@ -7,6 +7,7 @@ import com.dokar.quickjs.binding.define
 import com.example.universalnovelreader.core.network.NativeHttpClient
 import com.example.universalnovelreader.core.parser.EpisodeLockedException
 import com.example.universalnovelreader.data.db.NovelRepository
+import com.example.universalnovelreader.data.storage.ActivityLogStore
 import com.example.universalnovelreader.data.storage.CacheManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -486,7 +487,9 @@ class QuickJsScriptEngine(
                 onError(args.str(0).ifBlank { "JavaScript execution error" })
             }
             function("log") { args ->
-                Log.d("AppBridgeScript", args.str(0))
+                val msg = args.str(0)
+                Log.d("AppBridgeScript", msg)
+                ActivityLogStore.log(message = msg)
             }
         }
     }

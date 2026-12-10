@@ -3,6 +3,7 @@ package com.example.universalnovelreader.engine
 import android.webkit.JavascriptInterface
 import com.example.universalnovelreader.core.network.NativeHttpClient
 import com.example.universalnovelreader.data.db.NovelRepository
+import com.example.universalnovelreader.data.storage.ActivityLogStore
 import com.example.universalnovelreader.data.storage.CacheManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +133,7 @@ class AppBridge(
     @JavascriptInterface
     fun log(message: String) {
         android.util.Log.d("AppBridgeScript", message)
+        ActivityLogStore.log(message = message)
     }
 
     /**
