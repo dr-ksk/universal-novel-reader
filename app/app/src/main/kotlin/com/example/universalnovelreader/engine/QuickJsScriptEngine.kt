@@ -9,6 +9,7 @@ import com.example.universalnovelreader.core.parser.EpisodeLockedException
 import com.example.universalnovelreader.data.db.NovelRepository
 import com.example.universalnovelreader.data.storage.ActivityLogStore
 import com.example.universalnovelreader.data.storage.CacheManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -103,6 +104,9 @@ class QuickJsScriptEngine(
 
                     qjs.evaluate<Any?>(runnerJs, filename = "adapter_index.js")
                     true
+                } catch (e: CancellationException) {
+                    runCatching { qjs.interruptEvaluation() }
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "QuickJS executeIndexScript failed for $url: ${e.message}", e)
                     if (reportedError == null) {
@@ -179,6 +183,9 @@ class QuickJsScriptEngine(
 
                     qjs.evaluate<Any?>(runnerJs, filename = "adapter_episode.js")
                     true
+                } catch (e: CancellationException) {
+                    runCatching { qjs.interruptEvaluation() }
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "QuickJS executeEpisodeScript failed for $episodeUrl: ${e.message}", e)
                     if (reportedError == null) {
@@ -269,6 +276,9 @@ class QuickJsScriptEngine(
 
                     qjs.evaluate<Any?>(runnerJs, filename = "adapter_batch.js")
                     true
+                } catch (e: CancellationException) {
+                    runCatching { qjs.interruptEvaluation() }
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "QuickJS executeBatchPrecheck failed: ${e.message}", e)
                     if (reportedError == null) {

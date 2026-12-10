@@ -393,6 +393,8 @@ class SiteAdapterManager(
                     Result.failure(jsResult.exceptionOrNull() ?: Exception("Unknown JS execution error"))
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
             Result.failure(e)

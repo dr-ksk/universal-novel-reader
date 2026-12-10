@@ -34,6 +34,7 @@ import com.example.universalnovelreader.ui.bookshelf.SortDirection
 import com.example.universalnovelreader.ui.bookshelf.TabSortOption
 import com.example.universalnovelreader.worker.AutoSyncManager
 import com.example.universalnovelreader.worker.AutoSyncSettings
+import com.example.universalnovelreader.worker.SyncTaskCoordinator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -130,12 +131,26 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     val cacheSizeText = MutableStateFlow("計算中...")
 
     // ローディング状態・動作ログ
-    val isLoading = MutableStateFlow(false)
+    private val _localLoading = MutableStateFlow(false)
+    val isLoading = MutableStateFlow(SyncTaskCoordinator.isRunning.value)
     val statusMessage = MutableStateFlow<String?>(null)
     val activityLogs: StateFlow<List<ActivityLogEntry>> = ActivityLogStore.logs
 
     init {
         ActivityLogStore.init(application)
+        viewModelScope.launch {
+            SyncTaskCoordinator.isRunning.collect { running ->
+                isLoading.value = _localLoading.value || running
+                if (!running) {
+                    statusMessage.value = null
+                }
+            }
+        }
+        viewModelScope.launch {
+            _localLoading.collect { local ->
+                isLoading.value = local || SyncTaskCoordinator.isRunning.value
+            }
+        }
         viewModelScope.launch {
             val defaults = repository.getDefaultReaderSettings()
             _readerSettings.value = defaults
@@ -195,6 +210,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         ActivityLogStore.clear(getApplication())
     }
 
+    fun cancelCurrentOperation(): Boolean {
+        return SyncTaskCoordinator.cancelActiveTask(getApplication())
+    }
+
     private fun recordLog(message: String, level: ActivityLogLevel = ActivityLogLevel.INFO) {
         ActivityLogStore.log(getApplication(), message, level)
     }
@@ -237,7 +256,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun registerNovelFromUrl(url: String, onComplete: ((UrlRegistrationResult) -> Unit)? = null) {
         viewModelScope.launch {
-            isLoading.value = true
+            _localLoading.value = true
             statusMessage.value = "URLを確認・目次情報を取得中..."
             recordLog("URL登録開始: $url")
             val result = adapterManager.registerOrSyncUrl(url)
@@ -253,7 +272,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     recordLog("URL登録失敗: $url (${result.errorMessage ?: "不明"})", ActivityLogLevel.ERROR)
             }
             loadBookshelf()
-            isLoading.value = false
+            _localLoading.value = false
             statusMessage.value = null
             onComplete?.invoke(result)
         }
@@ -266,12 +285,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val manageGlobalLoading = !isLoading.value
             if (manageGlobalLoading) {
-                isLoading.value = true
+                _localLoading.value = true
                 statusMessage.value = "URLリストを書き出し中..."
             }
             val result = csvSyncManager.exportUrlListToUri(targetUri)
             if (manageGlobalLoading) {
-                isLoading.value = false
+                _localLoading.value = false
                 statusMessage.value = null
             }
             onComplete(result)
@@ -285,23 +304,25 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         rawText: String,
         onComplete: (CsvSyncManager.UrlImportSummary) -> Unit
     ) {
-        viewModelScope.launch {
-            isLoading.value = true
+        if (isLoading.value) return
+        SyncTaskCoordinator.launchTask(
+            context = getApplication(),
+            title = "URLリストを取り込み中...",
+            onFinally = {
+                loadBookshelf()
+                statusMessage.value = null
+            }
+        ) { updateNotif ->
             statusMessage.value = "URLリストを解析中..."
             recordLog("URLリスト取り込みを開始")
-            val summary = try {
-                csvSyncManager.importUrlsAndSync(
-                    rawText = rawText,
-                    adapterManager = adapterManager
-                ) { current, total, url ->
-                    val msg = "取り込み・同期中 ($current/$total): $url"
-                    statusMessage.value = msg
-                    recordLog(msg)
-                }
-            } finally {
-                loadBookshelf()
-                isLoading.value = false
-                statusMessage.value = null
+            val summary = csvSyncManager.importUrlsAndSync(
+                rawText = rawText,
+                adapterManager = adapterManager
+            ) { current, total, url ->
+                val msg = "取り込み・同期中 ($current/$total): $url"
+                statusMessage.value = msg
+                recordLog(msg)
+                updateNotif(msg)
             }
             recordLog(
                 "URLリスト取り込み完了: 同期${summary.syncedCount}件 / 既存${summary.skippedExistingCount}件 / 保留${summary.pendingUnsupportedUrls.size}件 / 失敗${summary.failedItems.size}件",
@@ -320,15 +341,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         onComplete: (Result<BackupManifest>) -> Unit
     ) {
         viewModelScope.launch {
-            isLoading.value = true
+            _localLoading.value = true
             statusMessage.value = "フルバックアップを準備中..."
+            recordLog("フルバックアップを作成開始")
             val result = fullBackupManager.createBackup(
                 targetUri = targetUri,
                 includeCache = includeCache
             ) { msg ->
                 statusMessage.value = msg
             }
-            isLoading.value = false
+            result.onSuccess { recordLog("フルバックアップ作成完了 (${it.novelCount}作品)", ActivityLogLevel.SUCCESS) }
+                .onFailure { recordLog("フルバックアップ作成失敗: ${it.message}", ActivityLogLevel.ERROR) }
+            _localLoading.value = false
             statusMessage.value = null
             onComplete(result)
         }
@@ -342,10 +366,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         onComplete: (Result<BackupManifest>) -> Unit
     ) {
         viewModelScope.launch {
-            isLoading.value = true
+            _localLoading.value = true
             statusMessage.value = "バックアップファイルを確認中..."
             val result = fullBackupManager.inspectBackup(sourceUri)
-            isLoading.value = false
+            _localLoading.value = false
             statusMessage.value = null
             onComplete(result)
         }
@@ -359,8 +383,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         onComplete: (Result<BackupManifest>) -> Unit
     ) {
         viewModelScope.launch {
-            isLoading.value = true
+            _localLoading.value = true
             statusMessage.value = "バックアップを復元中..."
+            recordLog("バックアップ復元を開始")
             val result = fullBackupManager.restoreBackup(sourceUri) { msg ->
                 statusMessage.value = msg
             }
@@ -374,8 +399,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 loadDefaultReaderSettings()
                 reloadAutoSyncSettings()
                 updateCacheSize()
+                recordLog("バックアップ復元完了", ActivityLogLevel.SUCCESS)
+            } else {
+                recordLog("バックアップ復元失敗: ${result.exceptionOrNull()?.message}", ActivityLogLevel.ERROR)
             }
-            isLoading.value = false
+            _localLoading.value = false
             statusMessage.value = null
             onComplete(result)
         }
@@ -385,10 +413,20 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
      * 特定の小説の目次を再チェック
      */
     fun refreshNovelIndex(novel: Novel) {
-        viewModelScope.launch {
-            isLoading.value = true
+        if (isLoading.value) return
+        SyncTaskCoordinator.launchTask(
+            context = getApplication(),
+            title = "目次を更新中: ${novel.title}",
+            onFinally = {
+                loadNovelDetail(novel.id)
+                loadBookshelf()
+                updateCacheSize()
+                statusMessage.value = null
+            }
+        ) { updateNotif ->
             statusMessage.value = "目次を更新中..."
             recordLog("目次更新開始: ${novel.title}")
+            updateNotif(novel.title)
             val beforeCount = novel.lastEpisodeIndex
             val res = adapterManager.syncNovelIndex(novel.topUrl)
             res.onSuccess { updated ->
@@ -398,10 +436,6 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }.onFailure { err ->
                 recordLog("目次更新失敗: ${novel.title} (${err.message ?: "不明"})", ActivityLogLevel.ERROR)
             }
-            loadNovelDetail(novel.id)
-            loadBookshelf()
-            isLoading.value = false
-            statusMessage.value = null
         }
     }
 
@@ -410,19 +444,21 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun refreshAllNovels(onComplete: ((BatchSyncResult) -> Unit)? = null) {
         if (isLoading.value) return
-        viewModelScope.launch {
-            isLoading.value = true
+        SyncTaskCoordinator.launchTask(
+            context = getApplication(),
+            title = "本棚を一括更新中...",
+            onFinally = {
+                loadBookshelf()
+                updateCacheSize()
+                statusMessage.value = null
+            }
+        ) { updateNotif ->
             statusMessage.value = "更新チェックを準備中..."
             recordLog("本棚の一括更新チェックを開始")
-            val result = try {
-                adapterManager.syncAllNovelsFast { msg ->
-                    statusMessage.value = msg
-                    recordLog(msg)
-                }
-            } finally {
-                loadBookshelf()
-                isLoading.value = false
-                statusMessage.value = null
+            val result = adapterManager.syncAllNovelsFast { msg ->
+                statusMessage.value = msg
+                recordLog(msg)
+                updateNotif(msg)
             }
             val totalAdded = result.updatedNovels.sumOf { it.addedEpisodes }
             val summaryMsg = buildString {

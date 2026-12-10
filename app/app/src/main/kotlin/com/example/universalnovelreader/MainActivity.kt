@@ -29,6 +29,7 @@ import com.example.universalnovelreader.ui.ReaderViewModel
 import com.example.universalnovelreader.ui.Screen
 import com.example.universalnovelreader.ui.theme.UniversalNovelReaderTheme
 import com.example.universalnovelreader.worker.NovelSyncWorker
+import com.example.universalnovelreader.worker.SyncForegroundService
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ReaderViewModel by viewModels()
@@ -95,6 +96,13 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+
+        // フォアグラウンド同期通知タップで動作ログ画面へ遷移
+        if (intent.getBooleanExtra(SyncForegroundService.EXTRA_OPEN_ACTIVITY_LOG, false)) {
+            intent.removeExtra(SyncForegroundService.EXTRA_OPEN_ACTIVITY_LOG)
+            viewModel.navigateTo(Screen.ActivityLog(Screen.Bookshelf))
+            return
+        }
 
         // 新着通知タップで作品詳細へ直接遷移
         val openNovelId = intent.getLongExtra(NovelSyncWorker.EXTRA_NOVEL_ID, -1L)

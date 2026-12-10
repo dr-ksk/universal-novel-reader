@@ -119,6 +119,7 @@ object ActivityLogStore {
             _logs.value = snapshot
             persistLocked()
         }
+        com.example.universalnovelreader.worker.SyncTaskCoordinator.onProgressLog(trimmed)
     }
 
     fun clear(context: Context? = null) {
