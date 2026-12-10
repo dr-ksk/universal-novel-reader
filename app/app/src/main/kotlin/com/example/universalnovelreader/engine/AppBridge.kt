@@ -2,23 +2,16 @@ package com.example.universalnovelreader.engine
 
 import android.webkit.JavascriptInterface
 import com.example.universalnovelreader.core.network.NativeHttpClient
-import com.example.universalnovelreader.core.parser.DEFAULT_EPISODE_LOCK_REASON
 import com.example.universalnovelreader.data.db.NovelRepository
-import com.example.universalnovelreader.data.model.Episode
-import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.storage.CacheManager
-import com.example.universalnovelreader.data.util.DateTimeNormalizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class AppBridge(
-    private val repository: NovelRepository,
-    private val cacheManager: CacheManager,
+    repository: NovelRepository,
+    cacheManager: CacheManager,
     private val httpClient: NativeHttpClient,
     private val scope: CoroutineScope,
     private val onIndexSaved: ((topUrl: String, wasNotModified: Boolean) -> Unit)? = null,
@@ -28,25 +21,16 @@ class AppBridge(
     private val onError: ((error: String) -> Unit)? = null,
     private val onHttpGetAsyncResult: ((reqId: String, body: String) -> Unit)? = null
 ) {
+    private val persistence = ScriptPersistenceHandler(repository, cacheManager)
 
     /**
      * ネイティブによる高速HTTP GET通信（HTMLテキストのみ取得）
-     * CORS制限なし、OkHttpによる高速通信。
      */
     @JavascriptInterface
     fun httpGet(urlString: String, headersJson: String? = null): String {
         return kotlinx.coroutines.runBlocking {
             try {
-                val headers = mutableMapOf<String, String>()
-                if (!headersJson.isNullOrEmpty()) {
-                    val json = JSONObject(headersJson)
-                    val keys = json.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        headers[key] = json.getString(key)
-                    }
-                }
-                httpClient.getHtml(urlString, headers)
+                httpClient.getHtml(urlString, parseHeaders(headersJson))
             } catch (e: Exception) {
                 e.printStackTrace()
                 ""
@@ -61,16 +45,7 @@ class AppBridge(
     fun httpGetAsync(reqId: String, urlString: String, headersJson: String? = null) {
         scope.launch(Dispatchers.IO) {
             val body = try {
-                val headers = mutableMapOf<String, String>()
-                if (!headersJson.isNullOrEmpty()) {
-                    val json = JSONObject(headersJson)
-                    val keys = json.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        headers[key] = json.getString(key)
-                    }
-                }
-                httpClient.getHtml(urlString, headers)
+                httpClient.getHtml(urlString, parseHeaders(headersJson))
             } catch (e: Exception) {
                 e.printStackTrace()
                 ""
@@ -85,24 +60,7 @@ class AppBridge(
     @JavascriptInterface
     fun getNovelSummaryJson(topUrl: String): String {
         return kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-            try {
-                val novel = repository.findNovelByNormalizedUrl(topUrl)
-                    ?: return@runBlocking """{"exists":false}"""
-                val episodes = repository.getEpisodesForNovel(novel.id)
-                val lastChapter = episodes.lastOrNull { !it.chapterTitle.isNullOrBlank() }?.chapterTitle ?: ""
-                JSONObject().apply {
-                    put("exists", true)
-                    put("novelId", novel.id)
-                    put("title", novel.title)
-                    put("episodeCount", novel.lastEpisodeIndex)
-                    put("storedEpisodeCount", episodes.size)
-                    put("lastUpdatedAt", novel.lastUpdatedAt ?: "")
-                    put("lastChapter", lastChapter)
-                }.toString()
-            } catch (e: Exception) {
-                e.printStackTrace()
-                """{"exists":false}"""
-            }
+            persistence.getNovelSummaryJson(topUrl)
         }
     }
 
@@ -113,17 +71,7 @@ class AppBridge(
     fun markIndexUnchanged(topUrl: String) {
         scope.launch(Dispatchers.IO) {
             try {
-                val novel = repository.findNovelByNormalizedUrl(topUrl)
-                if (novel != null) {
-                    val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                    val adapter = repository.findAdapterForUrl(topUrl)
-                    repository.updateNovel(
-                        novel.copy(
-                            siteAdapterId = adapter?.id ?: novel.siteAdapterId,
-                            lastCheckedAt = now
-                        )
-                    )
-                }
+                persistence.markIndexUnchanged(topUrl)
                 onIndexSaved?.invoke(topUrl, true)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -139,80 +87,7 @@ class AppBridge(
     fun upsertTailEpisodes(jsonString: String) {
         scope.launch(Dispatchers.IO) {
             try {
-                val json = JSONObject(jsonString)
-                val topUrl = json.getString("topUrl")
-                val totalCount = json.getInt("totalCount")
-                val remoteLastUp = json.optString("lastUpdatedAt").takeIf { it.isNotBlank() }
-                val episodesArray = json.getJSONArray("episodes")
-
-                val novel = repository.findNovelByNormalizedUrl(topUrl)
-                    ?: throw IllegalStateException("Target novel not found for tail upsert")
-                val adapter = repository.findAdapterForUrl(topUrl)
-                val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-
-                val episodesToUpsert = mutableListOf<Episode>()
-                val inlineContents = mutableListOf<Triple<String, Episode, String>>()
-                val epUpdatedDates = mutableListOf<String?>()
-                if (remoteLastUp != null) epUpdatedDates.add(remoteLastUp)
-
-                for (i in 0 until episodesArray.length()) {
-                    val epObj = episodesArray.getJSONObject(i)
-                    val epUrl = epObj.getString("url")
-                    val epTitle = epObj.getString("title")
-                    val epIndex = epObj.getInt("index")
-                    val chapter = epObj.optString("chapter").takeIf { it.isNotEmpty() }
-                    val updatedAt = epObj.optString("updatedAt").takeIf { it.isNotEmpty() }
-                    val contentHtml = epObj.optString("contentHtml").takeIf { it.isNotEmpty() }
-                    val isLocked = epObj.optBoolean("isLocked", false)
-                    val lockReason = epObj.optString("lockReason").takeIf { it.isNotEmpty() }
-                        ?: if (isLocked) DEFAULT_EPISODE_LOCK_REASON else null
-                    epUpdatedDates.add(updatedAt)
-                    val episode = Episode(
-                        novelId = novel.id,
-                        episodeIndex = epIndex,
-                        chapterTitle = chapter,
-                        title = epTitle,
-                        url = epUrl,
-                        updatedAtSite = updatedAt,
-                        isLocked = isLocked,
-                        lockReason = lockReason
-                    )
-                    episodesToUpsert.add(episode)
-                    if (!contentHtml.isNullOrEmpty()) {
-                        inlineContents.add(Triple(epUrl, episode, contentHtml))
-                    }
-                }
-
-                val resolvedUpdatedAt = DateTimeNormalizer.resolveNovelUpdatedAt(
-                    episodeUpdatedAts = epUpdatedDates,
-                    previousEpisodeCount = novel.lastEpisodeIndex,
-                    newEpisodeCount = totalCount,
-                    existingLastUpdatedAt = novel.lastUpdatedAt,
-                    checkTimestamp = now
-                )
-
-                repository.updateNovel(
-                    novel.copy(
-                        siteAdapterId = adapter?.id ?: novel.siteAdapterId,
-                        lastEpisodeIndex = totalCount,
-                        lastCheckedAt = now,
-                        lastUpdatedAt = resolvedUpdatedAt
-                    )
-                )
-                val epIdByUrl = repository.upsertEpisodesInTransaction(novel.id, episodesToUpsert)
-                for ((epUrl, ep, contentHtml) in inlineContents) {
-                    val epId = epIdByUrl[epUrl] ?: continue
-                    val path = cacheManager.saveEpisode(
-                        novelId = novel.id,
-                        episodeIndex = ep.episodeIndex,
-                        episodeTitle = ep.title,
-                        chapterTitle = ep.chapterTitle,
-                        contentHtml = contentHtml,
-                        sourceUrl = epUrl
-                    )
-                    val cachedNow = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                    repository.markEpisodeCached(epId, path, cachedNow)
-                }
+                val topUrl = persistence.upsertTailEpisodes(jsonString)
                 onIndexSaved?.invoke(topUrl, false)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -222,7 +97,7 @@ class AppBridge(
     }
 
     /**
-     * JS 側で未処理例外や取得不能エラーが発生した際に Kotlin 側へ即時通知する（無応答ハング防止）
+     * JS 側で未処理例外や取得不能エラーが発生した際に Kotlin 側へ即時通知する
      */
     @JavascriptInterface
     fun reportScriptError(message: String) {
@@ -246,9 +121,8 @@ class AppBridge(
      */
     @JavascriptInterface
     fun isCached(episodeUrl: String): Boolean {
-        return kotlinx.coroutines.runBlocking {
-            val ep = repository.getEpisodeByUrl(episodeUrl)
-            ep?.cachedAt != null
+        return kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            persistence.isCached(episodeUrl)
         }
     }
 
@@ -270,112 +144,12 @@ class AppBridge(
 
     /**
      * ① 目次・小説マスター保存 API
-     * スクリプトが目次ページをパースした後に呼び出します。
      */
     @JavascriptInterface
     fun saveNovelIndex(jsonString: String) {
         scope.launch(Dispatchers.IO) {
             try {
-                val json = JSONObject(jsonString)
-                val topUrl = json.getString("topUrl")
-                val title = json.getString("title")
-                val author = json.optString("author", "")
-                val synopsis = json.optString("synopsis", "")
-                val episodesArray = json.getJSONArray("episodes")
-
-                // 小説の登録または更新
-                var novel = repository.findNovelByNormalizedUrl(topUrl)
-                val novelId: Long
-                val adapter = repository.findAdapterForUrl(topUrl)
-                val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                val epUpdatedDates = mutableListOf<String?>()
-                for (i in 0 until episodesArray.length()) {
-                    val epObj = episodesArray.getJSONObject(i)
-                    epUpdatedDates.add(epObj.optString("updatedAt").takeIf { it.isNotEmpty() })
-                }
-                val resolvedUpdatedAt = DateTimeNormalizer.resolveNovelUpdatedAt(
-                    episodeUpdatedAts = epUpdatedDates,
-                    previousEpisodeCount = novel?.lastEpisodeIndex ?: -1,
-                    newEpisodeCount = episodesArray.length(),
-                    existingLastUpdatedAt = novel?.lastUpdatedAt,
-                    checkTimestamp = now
-                )
-                if (novel == null) {
-                    novelId = repository.insertNovel(
-                        Novel(
-                            siteAdapterId = adapter?.id,
-                            title = title,
-                            author = author,
-                            synopsis = synopsis,
-                            topUrl = topUrl,
-                            lastEpisodeIndex = episodesArray.length(),
-                            lastCheckedAt = now,
-                            lastUpdatedAt = resolvedUpdatedAt
-                        )
-                    )
-                } else {
-                    novelId = novel.id
-                    repository.updateNovel(
-                        novel.copy(
-                            siteAdapterId = adapter?.id ?: novel.siteAdapterId,
-                            title = title,
-                            author = author.ifEmpty { novel.author },
-                            synopsis = synopsis.ifEmpty { novel.synopsis },
-                            lastEpisodeIndex = episodesArray.length(),
-                            lastCheckedAt = now,
-                            lastUpdatedAt = resolvedUpdatedAt
-                        )
-                    )
-                }
-
-                // 各エピソードを一括トランザクションで登録/更新
-                val episodesToUpsert = mutableListOf<Episode>()
-                val inlineContents = mutableListOf<Triple<String, Episode, String>>()
-                for (i in 0 until episodesArray.length()) {
-                    val epObj = episodesArray.getJSONObject(i)
-                    val epUrl = epObj.getString("url")
-                    val epTitle = epObj.getString("title")
-                    val chapter = epObj.optString("chapter").takeIf { it.isNotEmpty() }
-                    val updatedAt = epObj.optString("updatedAt").takeIf { it.isNotEmpty() }
-                    val contentHtml = epObj.optString("contentHtml").takeIf { it.isNotEmpty() }
-                    val isLocked = epObj.optBoolean("isLocked", false)
-                    val lockReason = epObj.optString("lockReason").takeIf { it.isNotEmpty() }
-                        ?: if (isLocked) DEFAULT_EPISODE_LOCK_REASON else null
-                    val epIndex = epObj.optInt("index", i + 1)
-
-                    val episode = Episode(
-                        novelId = novelId,
-                        episodeIndex = epIndex,
-                        chapterTitle = chapter,
-                        title = epTitle,
-                        url = epUrl,
-                        updatedAtSite = updatedAt,
-                        isLocked = isLocked,
-                        lockReason = lockReason
-                    )
-                    episodesToUpsert.add(episode)
-                    if (!contentHtml.isNullOrEmpty()) {
-                        inlineContents.add(Triple(epUrl, episode, contentHtml))
-                    }
-                }
-
-                val epIdByUrl = repository.upsertEpisodesInTransaction(novelId, episodesToUpsert)
-
-                // スクリプトから本文データが渡されている場合はキャッシュへ保存
-                for ((epUrl, ep, contentHtml) in inlineContents) {
-                    val epId = epIdByUrl[epUrl] ?: continue
-                    val path = cacheManager.saveEpisode(
-                        novelId = novelId,
-                        episodeIndex = ep.episodeIndex,
-                        episodeTitle = ep.title,
-                        chapterTitle = ep.chapterTitle,
-                        contentHtml = contentHtml,
-                        sourceUrl = epUrl
-                    )
-                    val cachedNow = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                    repository.markEpisodeCached(epId, path, cachedNow)
-                }
-
+                val topUrl = persistence.saveNovelIndex(jsonString)
                 onIndexSaved?.invoke(topUrl, false)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -386,42 +160,15 @@ class AppBridge(
 
     /**
      * ② 1話本文キャッシュ保存 API
-     * スクリプトが各エピソード本文をパースした後に呼び出します。
      */
     @JavascriptInterface
     fun saveEpisodeContent(jsonString: String) {
         scope.launch(Dispatchers.IO) {
             try {
-                val json = JSONObject(jsonString)
-                val episodeUrl = json.getString("episodeUrl")
-                val isLocked = json.optBoolean("isLocked", false)
-                if (isLocked) {
-                    val reason = json.optString("lockReason").takeIf { it.isNotEmpty() }
-                        ?: DEFAULT_EPISODE_LOCK_REASON
-                    markEpisodeLockedInternal(episodeUrl, reason)
-                    return@launch
-                }
-
-                val episodeTitle = json.getString("episodeTitle")
-                val contentHtml = json.getString("contentHtml")
-                val prevUrl = json.optString("prevUrl").takeIf { it.isNotEmpty() }
-                val nextUrl = json.optString("nextUrl").takeIf { it.isNotEmpty() }
-
-                val episode = repository.getEpisodeByUrl(episodeUrl)
-                if (episode != null) {
-                    val path = cacheManager.saveEpisode(
-                        novelId = episode.novelId,
-                        episodeIndex = episode.episodeIndex,
-                        episodeTitle = episodeTitle,
-                        chapterTitle = episode.chapterTitle,
-                        contentHtml = contentHtml,
-                        sourceUrl = episodeUrl,
-                        prevUrl = prevUrl,
-                        nextUrl = nextUrl
-                    )
-                    val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                    repository.markEpisodeCached(episode.id, path, now)
-                    onEpisodeSaved?.invoke(episodeUrl)
+                when (val out = persistence.saveEpisodeContent(jsonString)) {
+                    is ScriptPersistenceHandler.SaveEpisodeOutcome.Saved -> onEpisodeSaved?.invoke(out.episodeUrl)
+                    is ScriptPersistenceHandler.SaveEpisodeOutcome.Locked -> onEpisodeLocked?.invoke(out.episodeUrl, out.reason)
+                    ScriptPersistenceHandler.SaveEpisodeOutcome.Ignored -> Unit
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -432,14 +179,13 @@ class AppBridge(
 
     /**
      * ③ 有料・閲覧制限エピソード通知 API
-     * スクリプト側で有料話やログイン限定ページを検知した際に呼び出します。
      */
     @JavascriptInterface
     fun reportEpisodeLocked(episodeUrl: String, reason: String? = null) {
         scope.launch(Dispatchers.IO) {
             try {
-                val finalReason = reason?.takeIf { it.isNotBlank() } ?: DEFAULT_EPISODE_LOCK_REASON
-                markEpisodeLockedInternal(episodeUrl, finalReason)
+                val finalReason = persistence.markEpisodeLocked(episodeUrl, reason)
+                onEpisodeLocked?.invoke(episodeUrl, finalReason)
             } catch (e: Exception) {
                 e.printStackTrace()
                 onError?.invoke("reportEpisodeLocked error: ${e.message}")
@@ -447,12 +193,15 @@ class AppBridge(
         }
     }
 
-    private suspend fun markEpisodeLockedInternal(episodeUrl: String, reason: String) {
-        val episode = repository.getEpisodeByUrl(episodeUrl)
-        if (episode != null) {
-            cacheManager.deleteEpisodeCache(episode.novelId, episode.episodeIndex)
-            repository.markEpisodeLocked(episode.id, reason)
+    private fun parseHeaders(headersJson: String?): Map<String, String> {
+        if (headersJson.isNullOrEmpty()) return emptyMap()
+        val headers = mutableMapOf<String, String>()
+        val json = JSONObject(headersJson)
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            headers[key] = json.getString(key)
         }
-        onEpisodeLocked?.invoke(episodeUrl, reason)
+        return headers
     }
 }

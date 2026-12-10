@@ -126,6 +126,7 @@ class ScriptExecutionBridge(
         }
     }
 
+    private val quickJsEngine = QuickJsScriptEngine(repository, cacheManager, httpClient)
     private val fastIndexMutex = Mutex()
     private val fastIndexWebView = ReusableBlankWebView()
 
@@ -155,6 +156,8 @@ class ScriptExecutionBridge(
 
     /**
      * 目次（小説トップ）ページを解析する（parseIndex または高速 checkIndexFast を実行）。
+     * デフォルトは WebView を使わない QuickJS＋ネイティブJsoup エンジンで高速実行し、
+     * ブラウザ実レンダリング／WebView Cookie が必要な定義のみ WebView へフォールバックする。
      * @param isBatchSync true = 本棚一括更新・定期更新（軽量チェック優先）、false = 1作品の手動更新・新規登録
      * @return Result<Boolean> (true = 変更なしスキップ / false = 目次更新あり)
      */
@@ -163,6 +166,9 @@ class ScriptExecutionBridge(
         scriptContent: String,
         isBatchSync: Boolean = false
     ): Result<Boolean> {
+        if (!ScriptEngineRouting.shouldUseWebViewForIndex(scriptContent)) {
+            return quickJsEngine.executeIndexScript(url, scriptContent, isBatchSync)
+        }
         val useFastCheck = scriptContent.contains("checkIndexFast")
         return if (useFastCheck) {
             executeFastIndexReusable(url, scriptContent, isBatchSync)
@@ -324,9 +330,14 @@ class ScriptExecutionBridge(
     }
 
     /**
-     * 各話本文ページをロードし、スクリプトの parseEpisode を実行してキャッシュ保存させる（30秒タイムアウト付き）
+     * 各話本文ページを解析してキャッシュ保存させる。
+     * デフォルトは QuickJS＋ネイティブJsoup（WebView 不要・高速）で実行し、
+     * ブラウザ実レンダリングが必要な定義のみ WebView へフォールバックする。
      */
     suspend fun executeEpisodeScript(episodeUrl: String, scriptContent: String): Result<Unit> {
+        if (!ScriptEngineRouting.shouldUseWebViewForEpisode(scriptContent)) {
+            return quickJsEngine.executeEpisodeScript(episodeUrl, scriptContent)
+        }
         var activeWebView: WebView? = null
         fun cleanup() {
             val target = activeWebView

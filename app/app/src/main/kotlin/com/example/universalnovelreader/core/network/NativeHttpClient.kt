@@ -25,6 +25,12 @@ data class ConditionalHtmlResponse(
     val lastModified: String? = null
 )
 
+data class RawHttpResponse(
+    val statusCode: Int,
+    val ok: Boolean,
+    val body: String
+)
+
 class NativeHttpClient {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -38,6 +44,34 @@ class NativeHttpClient {
     suspend fun getHtml(url: String, customHeaders: Map<String, String> = emptyMap()): String {
         val res = getHtmlConditional(url = url, customHeaders = customHeaders)
         return res.body ?: ""
+    }
+
+    /**
+     * ステータスコードを含めて生レスポンスを返す（JS の fetch() 互換用。4xx/5xx でも例外にしない）。
+     */
+    suspend fun getRawResponse(
+        url: String,
+        customHeaders: Map<String, String> = emptyMap()
+    ): RawHttpResponse = withContext(Dispatchers.IO) {
+        val requestBuilder = Request.Builder().url(url)
+        val defaultHeaders = mutableMapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language" to "ja,en-US;q=0.9,en;q=0.8"
+        )
+        defaultHeaders.putAll(customHeaders)
+        val headersBuilder = Headers.Builder()
+        for ((k, v) in defaultHeaders) {
+            headersBuilder.add(k, v)
+        }
+        requestBuilder.headers(headersBuilder.build())
+        client.newCall(requestBuilder.build()).execute().use { response ->
+            RawHttpResponse(
+                statusCode = response.code,
+                ok = response.isSuccessful,
+                body = response.body?.string() ?: ""
+            )
+        }
     }
 
     /**

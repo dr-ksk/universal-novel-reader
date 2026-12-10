@@ -175,15 +175,15 @@ const SiteAdapter = {
     version: "1.0.0",
     domain_pattern: "^https?://example\\.com/.*"
   },
+  // QuickJS + ネイティブ Jsoup（Html.parse）で高速・省メモリ動作します
   parseIndex: async (html, currentUrl) => {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, "text/html");
-    const title = doc.querySelector('h1')?.textContent.trim() || "";
+    const doc = Html.parse(html, currentUrl);
+    const title = doc.text("h1") || doc.title || "無題";
     const episodes = [];
-    doc.querySelectorAll('.ep-link').forEach((a, i) => {
+    doc.select(".ep-link").forEach((a, i) => {
       episodes.push({
         index: i + 1,
-        title: a.textContent.trim(),
+        title: a.text().trim(),
         url: a.href
       });
     });
@@ -194,10 +194,10 @@ const SiteAdapter = {
     }));
   },
   parseEpisode: async (html, currentUrl) => {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, "text/html");
-    const title = doc.querySelector('.title')?.textContent.trim() || "";
-    const content = doc.querySelector('.content')?.innerHTML || "";
+    const doc = Html.parse(html, currentUrl);
+    doc.remove("script, style, iframe");
+    const title = doc.text(".title") || doc.title || "";
+    const content = doc.html(".content");
     window.AppBridge.saveEpisodeContent(JSON.stringify({
       episodeUrl: currentUrl,
       episodeTitle: title,

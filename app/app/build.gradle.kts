@@ -55,11 +55,12 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
 
-  // Network, HTML Parsing, YAML, Serialization
+  // Network, HTML Parsing, YAML, Serialization, Lightweight JS Engine
   implementation(libs.jsoup)
   implementation(libs.snakeyaml)
   implementation(libs.okhttp)
   implementation(libs.kotlinx.serialization.json)
+  implementation(libs.quickjs.kt)
 
   // Arch Components
   implementation(libs.androidx.lifecycle.runtime.compose)
