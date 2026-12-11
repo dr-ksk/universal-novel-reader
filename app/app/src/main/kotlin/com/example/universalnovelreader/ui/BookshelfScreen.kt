@@ -543,22 +543,13 @@ fun NovelRowItem(
 
         Spacer(modifier = Modifier.height(3.dp))
 
-        // 2段目: 作者（左） ＋ 残り/全話数（分数） ＋ 更新/読書日時（右）
+        // 2段目: 残り/全話数（左端固定） ＋ 作者（中央） ＋ 更新/読書日時（右端）
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = authorOrUrlText,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isPendingUnsupported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
             if (!isPendingUnsupported && novel.lastEpisodeIndex > 0) {
                 val fractionText = "${remainingUnread}/${novel.lastEpisodeIndex}"
-                Spacer(modifier = Modifier.width(8.dp))
                 when {
                     hasProgress && remainingUnread > 0 -> {
                         Surface(
@@ -576,12 +567,18 @@ fun NovelRowItem(
                         }
                     }
                     hasProgress && remainingUnread == 0 -> {
-                        Text(
-                            text = fractionText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
-                            maxLines = 1
-                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = fractionText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                     else -> {
                         Surface(
@@ -598,7 +595,16 @@ fun NovelRowItem(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.width(8.dp))
             }
+            Text(
+                text = authorOrUrlText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isPendingUnsupported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             if (!dateLabel.isNullOrBlank()) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
