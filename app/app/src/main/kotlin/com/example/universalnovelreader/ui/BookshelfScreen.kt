@@ -233,10 +233,8 @@ fun BookshelfScreen(
                     items(sortedAllNovels, key = { it.id }) { novel ->
                         NovelRowItem(
                             novel = novel,
-                            siteName = novel.siteAdapterId?.let { adaptersById[it]?.name },
                             sortOption = currentSort,
                             showAuthor = true,
-                            showSiteBadge = true,
                             onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) }
                         )
                         HorizontalDivider(
@@ -304,10 +302,8 @@ fun BookshelfScreen(
                             items(group.novels, key = { "${group.key}_${it.id}" }) { novel ->
                                 NovelRowItem(
                                     novel = novel,
-                                    siteName = novel.siteAdapterId?.let { adaptersById[it]?.name },
                                     sortOption = currentSort,
                                     showAuthor = activeTab != BookshelfTab.BY_AUTHOR,
-                                    showSiteBadge = activeTab != BookshelfTab.BY_SITE,
                                     indented = true,
                                     onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) }
                                 )
@@ -499,10 +495,8 @@ private fun BookshelfSortBottomSheet(
 @Composable
 fun NovelRowItem(
     novel: Novel,
-    siteName: String? = null,
     sortOption: TabSortOption = TabSortOption(BookshelfSortField.UPDATED_AT, SortDirection.DESC),
     showAuthor: Boolean = true,
-    showSiteBadge: Boolean = true,
     indented: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -522,10 +516,10 @@ fun NovelRowItem(
         }
     }
 
-    val subInfoText = when {
-        isPendingUnsupported -> novel.topUrl
-        showAuthor && novel.author.isNotBlank() -> "${novel.author} ・ 全${novel.lastEpisodeIndex}話"
-        else -> "全${novel.lastEpisodeIndex}話"
+    val authorOrUrlText = when {
+        isPendingUnsupported -> "未対応・保留 ・ ${novel.topUrl}"
+        showAuthor && novel.author.isNotBlank() -> novel.author
+        else -> ""
     }
 
     val remainingUnread = novel.remainingUnreadCount()
@@ -537,94 +531,74 @@ fun NovelRowItem(
             .clickable(onClick = onClick)
             .padding(start = startPad, end = 14.dp, top = 8.dp, bottom = 8.dp)
     ) {
-        // 1段目: タイトル ＋ 残り話数バッジ ＋ サイト/未対応バッジ
+        // 1段目: タイトルのみ（横幅を最大限確保）
+        Text(
+            text = novel.title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(3.dp))
+
+        // 2段目: 作者（左） ＋ 残り/全話数（分数） ＋ 更新/読書日時（右）
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = novel.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (isPendingUnsupported) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "未対応・保留",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            } else {
-                if (novel.lastEpisodeIndex > 0) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    when {
-                        hasProgress && remainingUnread > 0 -> {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text(
-                                    text = "残り${remainingUnread}話",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                        hasProgress && remainingUnread == 0 -> {
-                            Text(
-                                text = "最新済",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                        }
-                        else -> {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text(
-                                    text = "残り${remainingUnread}話",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                if (showSiteBadge && !siteName.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = siteName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(2.dp))
-
-        // 2段目: 作者・話数（左） ＋ 更新/読書日時（右）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = subInfoText,
+                text = authorOrUrlText,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isPendingUnsupported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (!isPendingUnsupported && novel.lastEpisodeIndex > 0) {
+                val fractionText = "${remainingUnread}/${novel.lastEpisodeIndex}"
+                Spacer(modifier = Modifier.width(8.dp))
+                when {
+                    hasProgress && remainingUnread > 0 -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = fractionText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    hasProgress && remainingUnread == 0 -> {
+                        Text(
+                            text = fractionText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline,
+                            maxLines = 1
+                        )
+                    }
+                    else -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = fractionText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+            }
             if (!dateLabel.isNullOrBlank()) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
