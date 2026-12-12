@@ -523,7 +523,6 @@ fun NovelRowItem(
     }
 
     val remainingUnread = novel.remainingUnreadCount()
-    val hasProgress = novel.hasReadingProgress()
 
     Column(
         modifier = Modifier
@@ -549,52 +548,12 @@ fun NovelRowItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (!isPendingUnsupported && novel.lastEpisodeIndex > 0) {
-                val fractionText = "${remainingUnread}/${novel.lastEpisodeIndex}"
-                when {
-                    hasProgress && remainingUnread > 0 -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text(
-                                text = fractionText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                    hasProgress && remainingUnread == 0 -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text(
-                                text = fractionText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                    else -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text(
-                                text = fractionText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = "${remainingUnread}/${novel.lastEpisodeIndex}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
                 Spacer(modifier = Modifier.width(8.dp))
             }
             Text(
