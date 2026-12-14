@@ -11,6 +11,7 @@ import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.model.SiteAdapter
 import com.example.universalnovelreader.data.storage.CacheManager
 import com.example.universalnovelreader.data.util.DateTimeNormalizer
+import com.example.universalnovelreader.engine.IndexSaveGuard
 import com.example.universalnovelreader.engine.ScriptExecutionBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -318,6 +319,20 @@ class SiteAdapterManager(
                 val finalIndex = firstPageIndex ?: return@withContext Result.failure(Exception("Failed to parse novel index"))
                 val parsedIndex = finalIndex.copy(episodes = allEpisodes)
 
+                val existingStoredCount = if (novel != null) {
+                    repository.getEpisodesForNovel(novel.id).size
+                } else {
+                    0
+                }
+                IndexSaveGuard.requireValidIndexResult(
+                    hasExistingNovel = novel != null,
+                    existingEpisodeCount = novel?.lastEpisodeIndex ?: 0,
+                    existingStoredEpisodeCount = existingStoredCount,
+                    incomingTitle = parsedIndex.title,
+                    incomingEpisodeCount = parsedIndex.episodes.size
+                )
+                val safeTitle = IndexSaveGuard.resolveSafeTitle(parsedIndex.title, novel?.title)
+
                 // 小説情報の取得または登録
                 val novelId: Long
                 val resolvedUpdatedAt = DateTimeNormalizer.resolveNovelUpdatedAt(
@@ -332,7 +347,7 @@ class SiteAdapterManager(
                     novelId = repository.insertNovel(
                         Novel(
                             siteAdapterId = adapter.id,
-                            title = parsedIndex.title,
+                            title = safeTitle,
                             author = parsedIndex.author ?: "",
                             synopsis = parsedIndex.synopsis ?: "",
                             topUrl = topUrl,
@@ -348,7 +363,7 @@ class SiteAdapterManager(
                     novelId = novel.id
                     val updatedNovel = novel.copy(
                         siteAdapterId = adapter.id,
-                        title = parsedIndex.title.ifEmpty { novel.title },
+                        title = safeTitle,
                         author = parsedIndex.author?.ifEmpty { novel.author } ?: novel.author,
                         synopsis = parsedIndex.synopsis?.ifEmpty { novel.synopsis } ?: novel.synopsis,
                         lastEpisodeIndex = parsedIndex.episodes.size,

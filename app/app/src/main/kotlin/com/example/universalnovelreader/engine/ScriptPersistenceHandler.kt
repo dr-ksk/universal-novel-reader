@@ -147,6 +147,20 @@ class ScriptPersistenceHandler(
         val episodesArray = json.getJSONArray("episodes")
 
         val novel = repository.findNovelByNormalizedUrl(topUrl)
+        val existingStoredCount = if (novel != null) {
+            repository.getEpisodesForNovel(novel.id).size
+        } else {
+            0
+        }
+        IndexSaveGuard.requireValidIndexResult(
+            hasExistingNovel = novel != null,
+            existingEpisodeCount = novel?.lastEpisodeIndex ?: 0,
+            existingStoredEpisodeCount = existingStoredCount,
+            incomingTitle = title,
+            incomingEpisodeCount = episodesArray.length()
+        )
+        val safeTitle = IndexSaveGuard.resolveSafeTitle(title, novel?.title)
+
         val adapter = repository.findAdapterForUrl(topUrl)
         val now = nowTimestamp()
         val epUpdatedDates = mutableListOf<String?>()
@@ -165,7 +179,7 @@ class ScriptPersistenceHandler(
             repository.insertNovel(
                 Novel(
                     siteAdapterId = adapter?.id,
-                    title = title,
+                    title = safeTitle,
                     author = author,
                     synopsis = synopsis,
                     topUrl = topUrl,
@@ -178,7 +192,7 @@ class ScriptPersistenceHandler(
             repository.updateNovel(
                 novel.copy(
                     siteAdapterId = adapter?.id ?: novel.siteAdapterId,
-                    title = title,
+                    title = safeTitle,
                     author = author.ifEmpty { novel.author },
                     synopsis = synopsis.ifEmpty { novel.synopsis },
                     lastEpisodeIndex = episodesArray.length(),
