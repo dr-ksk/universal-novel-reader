@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,12 +49,51 @@ fun BookshelfScreen(
     var showSortSheet by remember { mutableStateOf(false) }
     var novelPendingHistoryClear by remember { mutableStateOf<Novel?>(null) }
 
-    // グループごとの折りたたみ状態（true = 折りたたみ中）
-    val collapsedGroupKeys = remember { mutableStateMapOf<String, Boolean>() }
+    // グループごとの折りたたみ状態（true = 折りたたみ中・画面遷移しても保持）
+    val collapsedGroupKeys = viewModel.bookshelfCollapsedGroupKeys
 
     val adaptersById = remember(adapters) { adapters.associateBy { it.id } }
     val activeTab = displayConfig.activeTab
     val currentSort = displayConfig.currentSort()
+
+    // タブごとのスクロール位置を ViewModel から即座に復元し、スクロール操作や離脱時に保存
+    val listState = remember(activeTab) {
+        val (savedIndex, savedOffset) = viewModel.getBookshelfScrollPosition(activeTab)
+        LazyListState(
+            firstVisibleItemIndex = savedIndex,
+            firstVisibleItemScrollOffset = savedOffset
+        )
+    }
+
+    LaunchedEffect(activeTab, listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (idx, off) ->
+                if (viewModel.novels.value.isNotEmpty()) {
+                    viewModel.saveBookshelfScrollPosition(activeTab, idx, off)
+                }
+            }
+    }
+
+    DisposableEffect(activeTab, listState) {
+        onDispose {
+            if (viewModel.novels.value.isNotEmpty()) {
+                viewModel.saveBookshelfScrollPosition(
+                    activeTab,
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset
+                )
+            }
+        }
+    }
+
+    // 同じタブ内で並び順を明示的に変更したときだけ先頭へ戻す
+    var lastAppliedSort by remember(activeTab) { mutableStateOf(currentSort) }
+    LaunchedEffect(activeTab, currentSort) {
+        if (lastAppliedSort != currentSort) {
+            lastAppliedSort = currentSort
+            listState.scrollToItem(0, 0)
+        }
+    }
 
     val sortedAllNovels = remember(novels, currentSort, activeTab) {
         if (activeTab == BookshelfTab.ALL) {
@@ -230,33 +270,38 @@ fun BookshelfScreen(
                     )
                 }
             } else if (activeTab == BookshelfTab.ALL) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(sortedAllNovels, key = { it.id }) { novel ->
-                        NovelRowItem(
-                            novel = novel,
-                            sortOption = currentSort,
-                            showAuthor = true,
-                            onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) },
-                            onLongClick = {
-                                if (novel.hasReadingHistory()) {
-                                    novelPendingHistoryClear = novel
-                                } else {
-                                    Toast.makeText(context, "この作品の読書履歴はありません", Toast.LENGTH_SHORT).show()
+                key(activeTab) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(sortedAllNovels, key = { it.id }) { novel ->
+                            NovelRowItem(
+                                novel = novel,
+                                sortOption = currentSort,
+                                showAuthor = true,
+                                onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) },
+                                onLongClick = {
+                                    if (novel.hasReadingHistory()) {
+                                        novelPendingHistoryClear = novel
+                                    } else {
+                                        Toast.makeText(context, "この作品の読書履歴はありません", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                            }
-                        )
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
-                        )
+                            )
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
+                        }
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize()
-                ) {
+                key(activeTab) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                     // グループ一括開閉の控えめな行（スクロールと一緒に流れるため表示領域を圧迫しない）
                     if (groupedNovels.isNotEmpty()) {
                         item(key = "__group_toggle_all__") {
@@ -331,6 +376,7 @@ fun BookshelfScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

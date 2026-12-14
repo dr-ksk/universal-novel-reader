@@ -2,6 +2,7 @@ package com.example.universalnovelreader.ui
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.universalnovelreader.core.network.NativeHttpClient
@@ -122,6 +123,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     // 本棚表示設定（タブ・タブ別の並び順）
     private val _bookshelfDisplayConfig = MutableStateFlow(BookshelfDisplayPrefs.load(application))
     val bookshelfDisplayConfig: StateFlow<BookshelfDisplayConfig> = _bookshelfDisplayConfig.asStateFlow()
+
+    // 本棚のタブ別スクロール位置（firstVisibleItemIndex to firstVisibleItemScrollOffset）
+    private val bookshelfScrollPositions = mutableMapOf<BookshelfTab, Pair<Int, Int>>()
+
+    // 本棚のグループ折りたたみ状態（画面遷移しても維持）
+    val bookshelfCollapsedGroupKeys = mutableStateMapOf<String, Boolean>()
+
+    fun getBookshelfScrollPosition(tab: BookshelfTab): Pair<Int, Int> =
+        bookshelfScrollPositions[tab] ?: (0 to 0)
+
+    fun saveBookshelfScrollPosition(tab: BookshelfTab, index: Int, offset: Int) {
+        bookshelfScrollPositions[tab] = index.coerceAtLeast(0) to offset.coerceAtLeast(0)
+    }
 
     // カスタムカタログURL一覧
     private val _customCatalogSources = MutableStateFlow(catalogClient.loadCustomSources())
@@ -614,6 +628,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             TabSortOption(field = field, direction = field.defaultDirection)
         }
         val nextMap = current.sortByTab.toMutableMap().apply { put(activeTab, nextOpt) }
+        bookshelfScrollPositions[activeTab] = 0 to 0
         _bookshelfDisplayConfig.value = BookshelfDisplayPrefs.save(
             getApplication(),
             current.copy(sortByTab = nextMap)
@@ -628,6 +643,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val nextMap = current.sortByTab.toMutableMap().apply {
             put(activeTab, existing.copy(direction = direction))
         }
+        bookshelfScrollPositions[activeTab] = 0 to 0
         _bookshelfDisplayConfig.value = BookshelfDisplayPrefs.save(
             getApplication(),
             current.copy(sortByTab = nextMap)
