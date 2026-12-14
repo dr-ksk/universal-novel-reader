@@ -70,6 +70,10 @@ data class Novel(
 
     /** 1話以上読んだ／開いた履歴があるか */
     fun hasReadingProgress(): Boolean = maxReadEpisodeIndex > 0 || lastReadEpisodeIndex > 0
+
+    /** 読書履歴（最終読書日時・前回話・既読話）が1つでもあるか */
+    fun hasReadingHistory(): Boolean =
+        lastReadAt != null || lastReadEpisodeId != null || hasReadingProgress()
 }
 
 @Serializable

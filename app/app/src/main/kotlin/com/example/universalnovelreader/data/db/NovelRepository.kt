@@ -467,6 +467,40 @@ class NovelRepository(context: Context) {
         db.update(DatabaseHelper.TABLE_NOVELS, values, "id = ?", arrayOf(novelId.toString()))
     }
 
+    /**
+     * 指定作品の読書履歴（最終読書日時・前回読んだ話・各話の既読フラグとスクロール位置）をクリアする。
+     * 本棚の登録情報および保存済み本文キャッシュは保持する。
+     */
+    suspend fun clearNovelReadingHistory(novelId: Long) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            val novelValues = ContentValues().apply {
+                putNull("last_read_episode_id")
+                putNull("last_read_at")
+            }
+            db.update(
+                DatabaseHelper.TABLE_NOVELS,
+                novelValues,
+                "id = ?",
+                arrayOf(novelId.toString())
+            )
+            val epValues = ContentValues().apply {
+                put("is_read", 0)
+                put("scroll_position", 0.0f)
+            }
+            db.update(
+                DatabaseHelper.TABLE_EPISODES,
+                epValues,
+                "novel_id = ?",
+                arrayOf(novelId.toString())
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     suspend fun touchNovelsLastChecked(novelIds: List<Long>, checkedAt: String) = withContext(Dispatchers.IO) {
         if (novelIds.isEmpty()) return@withContext
         val db = dbHelper.writableDatabase

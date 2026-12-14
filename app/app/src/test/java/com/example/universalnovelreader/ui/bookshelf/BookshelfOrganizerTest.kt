@@ -144,4 +144,19 @@ class BookshelfOrganizerTest {
         val rereadingOld = base.copy(lastEpisodeIndex = 676, maxReadEpisodeIndex = 676, lastReadEpisodeIndex = 10)
         assertEquals(0, rereadingOld.remainingUnreadCount())
     }
+
+    @Test
+    fun novelHasReadingHistory_detectsAnyReadStateAndResetsWhenCleared() {
+        val base = Novel(id = 11L, siteAdapterId = 1L, title = "履歴テスト", topUrl = "https://ncode.syosetu.com/n0011/", lastEpisodeIndex = 20)
+        assertEquals(false, base.hasReadingHistory())
+        assertTrue(base.copy(lastReadAt = "2026-12-10 12:00:00").hasReadingHistory())
+        assertTrue(base.copy(lastReadEpisodeId = 100L).hasReadingHistory())
+        assertTrue(base.copy(maxReadEpisodeIndex = 3).hasReadingHistory())
+        assertTrue(base.copy(lastReadEpisodeIndex = 1).hasReadingHistory())
+
+        // 履歴削除後の状態（lastReadAt/lastReadEpisodeId=null, max/lastRead=0）は未読扱いになり履歴順末尾へ移る
+        val cleared = base.copy(lastReadAt = null, lastReadEpisodeId = null, maxReadEpisodeIndex = 0, lastReadEpisodeIndex = 0)
+        assertEquals(false, cleared.hasReadingHistory())
+        assertEquals(20, cleared.remainingUnreadCount())
+    }
 }

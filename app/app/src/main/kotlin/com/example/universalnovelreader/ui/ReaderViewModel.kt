@@ -554,6 +554,24 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
+     * 指定作品の読書履歴（最終読書日時・前回話・既読状態・スクロール位置）をリセットする。
+     * 保存済みキャッシュと本棚登録はそのまま残す。
+     */
+    fun clearNovelReadingHistory(novelId: Long, onComplete: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            val novelTitle = _novels.value.firstOrNull { it.id == novelId }?.title
+                ?: _selectedNovel.value?.takeIf { it.id == novelId }?.title
+            repository.clearNovelReadingHistory(novelId)
+            loadBookshelf()
+            if (_selectedNovel.value?.id == novelId) {
+                loadNovelDetail(novelId)
+            }
+            recordLog("読書履歴を削除: ${novelTitle ?: "ID=$novelId"}")
+            onComplete?.invoke()
+        }
+    }
+
+    /**
      * 読書位置の自動保存（スクロール停止時や画面離脱時）
      * 進行率が 0.9 (90%) 以上なら自動的に既読フラグをONにする
      */

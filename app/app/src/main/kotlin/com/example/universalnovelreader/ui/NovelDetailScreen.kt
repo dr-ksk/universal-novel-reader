@@ -44,12 +44,16 @@ fun NovelDetailScreen(
     var synopsisExpanded by remember { mutableStateOf(false) }
     var isAscending by remember { mutableStateOf(true) }
     var showClearNovelCacheDialog by remember { mutableStateOf(false) }
+    var showClearReadingHistoryDialog by remember { mutableStateOf(false) }
     var showDeleteNovelDialog by remember { mutableStateOf(false) }
     var episodePendingCacheClear by remember { mutableStateOf<Episode?>(null) }
 
     val displayEpisodes = if (isAscending) episodes else episodes.reversed()
     val lockedEpisodeCount = remember(episodes) { episodes.count { it.isLocked } }
     val cachedEpisodeCount = remember(episodes) { episodes.count { it.cachedAt != null } }
+    val hasReadingHistory = remember(novel, episodes) {
+        novel?.hasReadingHistory() == true || episodes.any { it.isRead || it.scrollPosition > 0f }
+    }
     val lastReadEpisodeId = novel?.takeIf { it.id == novelId }?.lastReadEpisodeId
 
     val listState = rememberLazyListState()
@@ -58,7 +62,11 @@ fun NovelDetailScreen(
     // 目次を開いた瞬間に、最後に読んだ話が一番上に来る位置へ即座に移動
     LaunchedEffect(novelId, isDetailReady, lastReadEpisodeId, episodes.size) {
         if (!isDetailReady) return@LaunchedEffect
-        val targetId = lastReadEpisodeId ?: return@LaunchedEffect
+        val targetId = lastReadEpisodeId
+        if (targetId == null) {
+            autoScrolledLastReadId = null
+            return@LaunchedEffect
+        }
         if (targetId == autoScrolledLastReadId) return@LaunchedEffect
         if (displayEpisodes.isEmpty() || displayEpisodes.first().novelId != novelId) return@LaunchedEffect
         val targetIndex = displayEpisodes.indexOfFirst { it.id == targetId }
@@ -259,6 +267,31 @@ fun NovelDetailScreen(
                                 Text("続きを読む (第${rep.episodeIndex}話: ${rep.title})")
                             }
                         }
+
+                        if (hasReadingHistory) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    enabled = !isLoading,
+                                    onClick = { showClearReadingHistoryDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.HistoryToggleOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "この作品の読書履歴を削除",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -342,6 +375,36 @@ fun NovelDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearNovelCacheDialog = false }) { Text("キャンセル") }
+            }
+        )
+    }
+
+    // 作品単位の読書履歴削除ダイアログ
+    if (showClearReadingHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearReadingHistoryDialog = false },
+            title = { Text("この作品の読書履歴を削除") },
+            text = {
+                Text(
+                    text = "「${novel?.title ?: "この小説"}」の読書履歴（最終読書日時・各話の既読状態と読書位置）を削除して未読状態に戻します。\n本棚の登録や保存済みキャッシュはそのまま残ります。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        showClearReadingHistoryDialog = false
+                        viewModel.clearNovelReadingHistory(novelId) {
+                            Toast.makeText(context, "この作品の読書履歴を削除しました", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("削除する")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearReadingHistoryDialog = false }) { Text("キャンセル") }
             }
         )
     }

@@ -3,8 +3,10 @@ package com.example.universalnovelreader.ui
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,6 +46,7 @@ fun BookshelfScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var novelPendingHistoryClear by remember { mutableStateOf<Novel?>(null) }
 
     // グループごとの折りたたみ状態（true = 折りたたみ中）
     val collapsedGroupKeys = remember { mutableStateMapOf<String, Boolean>() }
@@ -235,7 +238,14 @@ fun BookshelfScreen(
                             novel = novel,
                             sortOption = currentSort,
                             showAuthor = true,
-                            onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) }
+                            onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) },
+                            onLongClick = {
+                                if (novel.hasReadingHistory()) {
+                                    novelPendingHistoryClear = novel
+                                } else {
+                                    Toast.makeText(context, "この作品の読書履歴はありません", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         )
                         HorizontalDivider(
                             thickness = 0.5.dp,
@@ -305,7 +315,14 @@ fun BookshelfScreen(
                                     sortOption = currentSort,
                                     showAuthor = activeTab != BookshelfTab.BY_AUTHOR,
                                     indented = true,
-                                    onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) }
+                                    onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) },
+                                    onLongClick = {
+                                        if (novel.hasReadingHistory()) {
+                                            novelPendingHistoryClear = novel
+                                        } else {
+                                            Toast.makeText(context, "この作品の読書履歴はありません", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 )
                                 HorizontalDivider(
                                     thickness = 0.5.dp,
@@ -344,6 +361,37 @@ fun BookshelfScreen(
             onDismiss = { showSortSheet = false },
             onSelectField = { field -> viewModel.selectBookshelfSortField(field) },
             onSelectDirection = { dir -> viewModel.setBookshelfSortDirection(dir) }
+        )
+    }
+
+    novelPendingHistoryClear?.let { target ->
+        AlertDialog(
+            onDismissRequest = { novelPendingHistoryClear = null },
+            title = { Text("読書履歴を削除") },
+            text = {
+                Text(
+                    text = "「${target.title}」の読書履歴（最終読書日時・各話の既読状態と読書位置）を削除して未読状態に戻します。\n本棚の登録や保存済みキャッシュはそのまま残ります。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        novelPendingHistoryClear = null
+                        viewModel.clearNovelReadingHistory(target.id) {
+                            Toast.makeText(context, "読書履歴を削除しました", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("削除する")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { novelPendingHistoryClear = null }) {
+                    Text("キャンセル")
+                }
+            }
         )
     }
 }
@@ -492,13 +540,15 @@ private fun BookshelfSortBottomSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NovelRowItem(
     novel: Novel,
     sortOption: TabSortOption = TabSortOption(BookshelfSortField.UPDATED_AT, SortDirection.DESC),
     showAuthor: Boolean = true,
     indented: Boolean = false,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val isPendingUnsupported = novel.siteAdapterId == null
     val startPad = if (indented) 22.dp else 14.dp
@@ -527,7 +577,10 @@ fun NovelRowItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(start = startPad, end = 14.dp, top = 8.dp, bottom = 8.dp)
     ) {
         // 1段目: タイトルのみ（横幅を最大限確保）
@@ -549,7 +602,7 @@ fun NovelRowItem(
         ) {
             if (!isPendingUnsupported && novel.lastEpisodeIndex > 0) {
                 Text(
-                    text = "${remainingUnread}/${novel.lastEpisodeIndex}",
+                    text = "残${remainingUnread}/${novel.lastEpisodeIndex}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
