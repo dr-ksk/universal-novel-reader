@@ -55,12 +55,15 @@ fun NovelDetailScreen(
         novel?.hasReadingHistory() == true || episodes.any { it.isRead || it.scrollPosition > 0f }
     }
     val lastReadEpisodeId = novel?.takeIf { it.id == novelId }?.lastReadEpisodeId
+    val hasNoticeCard = novel != null && (adapter == null || novel.siteAdapterId == null)
+    // LazyColumn 先頭に入るヘッダー item 数（案内カード[0/1] + 作品ヘッダー[1] + 目次ヘッダー[1]）
+    val episodeStartOffset = (if (hasNoticeCard) 1 else 0) + 2
 
     val listState = rememberLazyListState()
     var autoScrolledLastReadId by remember(novelId) { mutableStateOf<Long?>(null) }
 
     // 目次を開いた瞬間に、最後に読んだ話が一番上に来る位置へ即座に移動
-    LaunchedEffect(novelId, isDetailReady, lastReadEpisodeId, episodes.size) {
+    LaunchedEffect(novelId, isDetailReady, lastReadEpisodeId, episodes.size, episodeStartOffset) {
         if (!isDetailReady) return@LaunchedEffect
         val targetId = lastReadEpisodeId
         if (targetId == null) {
@@ -71,7 +74,7 @@ fun NovelDetailScreen(
         if (displayEpisodes.isEmpty() || displayEpisodes.first().novelId != novelId) return@LaunchedEffect
         val targetIndex = displayEpisodes.indexOfFirst { it.id == targetId }
         if (targetIndex >= 0) {
-            listState.scrollToItem(targetIndex)
+            listState.scrollToItem(episodeStartOffset + targetIndex)
             autoScrolledLastReadId = targetId
         }
     }
@@ -137,158 +140,169 @@ fun NovelDetailScreen(
         },
         modifier = modifier
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            novel?.let { n ->
-                // アダプター未登録時の案内カード（保留中）
+        novel?.let { n ->
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentPadding = PaddingValues(bottom = 16.dp)
+            ) {
+                // アダプター未登録時／保留昇格時の案内カード（スクロール連動）
                 if (adapter == null) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("未対応サイト（保留中）", fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                "このURL（${n.topUrl}）に対応するサイト定義（YAML/JS）がありません。定義を追加してから目次を更新すると取得できます。",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { viewModel.navigateTo(Screen.AdapterMarket) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                                ) {
-                                    Icon(Icons.Default.Storefront, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("マーケットで探す")
+                    item(key = "__notice_card__") {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("未対応サイト（保留中）", fontWeight = FontWeight.Bold)
                                 }
-                                OutlinedButton(
-                                    onClick = { viewModel.navigateTo(Screen.AdapterStudio) }
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("定義を作成")
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    "このURL（${n.topUrl}）に対応するサイト定義（YAML/JS）がありません。定義を追加してから目次を更新すると取得できます。",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { viewModel.navigateTo(Screen.AdapterMarket) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                    ) {
+                                        Icon(Icons.Default.Storefront, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("マーケットで探す")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.navigateTo(Screen.AdapterStudio) }
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("定義を作成")
+                                    }
                                 }
                             }
                         }
                     }
                 } else if (n.siteAdapterId == null) {
-                    // 保留登録後にサイト定義が追加された場合の昇格案内カード
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("対応するサイト定義が見つかりました", fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                "「${adapter!!.name}」を使ってタイトル・作者・目次を取得できます。",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                enabled = !isLoading,
-                                onClick = { viewModel.refreshNovelIndex(n) }
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("今すぐ目次を取得")
+                    item(key = "__notice_card__") {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("対応するサイト定義が見つかりました", fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    "「${adapter!!.name}」を使ってタイトル・作者・目次を取得できます。",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Button(
+                                    enabled = !isLoading,
+                                    onClick = { viewModel.refreshNovelIndex(n) }
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("今すぐ目次を取得")
+                                }
                             }
                         }
                     }
                 }
 
-                // 小説ヘッダー情報
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = n.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (n.author.isNotEmpty()) {
+                // 小説ヘッダー情報（タイトル・作者・あらすじ・「続きを読む」も一覧と一緒にスクロール）
+                item(key = "__novel_header__") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "作者: ${n.author}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = n.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
                             )
-                        }
-
-                        if (n.synopsis.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = n.synopsis,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = if (synopsisExpanded) Int.MAX_VALUE else 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (synopsisExpanded) "▲ 閉じる" else "▼ あらすじをもっと見る",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .padding(top = 4.dp)
-                                    .clickable { synopsisExpanded = !synopsisExpanded }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        // 「続きを読む」アクションボタン
-                        resumeEpisode?.let { rep ->
-                            Button(
-                                onClick = {
-                                    viewModel.navigateTo(Screen.Reader(novelId, rep.episodeIndex))
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("続きを読む (第${rep.episodeIndex}話: ${rep.title})")
+                            if (n.author.isNotEmpty()) {
+                                Text(
+                                    text = "作者: ${n.author}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        }
 
-                        if (hasReadingHistory) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                TextButton(
-                                    enabled = !isLoading,
-                                    onClick = { showClearReadingHistoryDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            if (n.synopsis.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = n.synopsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = if (synopsisExpanded) Int.MAX_VALUE else 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (synopsisExpanded) "▲ 閉じる" else "▼ あらすじをもっと見る",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .clickable { synopsisExpanded = !synopsisExpanded }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            // 「続きを読む」アクションボタン
+                            resumeEpisode?.let { rep ->
+                                Button(
+                                    onClick = {
+                                        viewModel.navigateTo(Screen.Reader(novelId, rep.episodeIndex))
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        Icons.Default.HistoryToggleOff,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "この作品の読書履歴を削除",
-                                        style = MaterialTheme.typography.labelMedium
+                                        text = "続きを読む (第${rep.episodeIndex}話: ${rep.title})",
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                            }
+
+                            if (hasReadingHistory) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        enabled = !isLoading,
+                                        onClick = { showClearReadingHistoryDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.HistoryToggleOff,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "この作品の読書履歴を削除",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -296,42 +310,41 @@ fun NovelDetailScreen(
                 }
 
                 // 目次リストヘッダー
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "全 ${episodes.size} 話",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (lockedEpisodeCount > 0) {
+                item(key = "__toc_header__") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
                             Text(
-                                text = "うち有料・閲覧制限 ${lockedEpisodeCount} 話（ダウンロード対象外）",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary
+                                text = "全 ${episodes.size} 話",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (lockedEpisodeCount > 0) {
+                                Text(
+                                    text = "うち有料・閲覧制限 ${lockedEpisodeCount} 話（ダウンロード対象外）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                        }
+                        IconButton(onClick = { isAscending = !isAscending }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = if (isAscending) "降順にする" else "昇順にする"
                             )
                         }
                     }
-                    IconButton(onClick = { isAscending = !isAscending }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Sort,
-                            contentDescription = if (isAscending) "降順にする" else "昇順にする"
-                        )
-                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 }
 
                 // エピソードリスト
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    items(displayEpisodes, key = { it.id }) { ep ->
+                items(displayEpisodes, key = { it.id }) { ep ->
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         EpisodeItem(
                             episode = ep,
                             isLastRead = ep.id == lastReadEpisodeId,
@@ -342,8 +355,8 @@ fun NovelDetailScreen(
                                 episodePendingCacheClear = ep
                             }
                         )
-                        HorizontalDivider()
                     }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 }
             }
         }
