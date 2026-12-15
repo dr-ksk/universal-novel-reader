@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.universalnovelreader.core.parser.UrlRegistrationStatus
 import com.example.universalnovelreader.data.model.Novel
+import com.example.universalnovelreader.data.storage.SiteSessionAlert
 import com.example.universalnovelreader.data.util.DateTimeNormalizer
 import com.example.universalnovelreader.ui.bookshelf.BookshelfOrganizer
 import com.example.universalnovelreader.ui.bookshelf.BookshelfSortField
@@ -42,17 +43,22 @@ fun BookshelfScreen(
     val context = LocalContext.current
     val novels by viewModel.novels.collectAsState()
     val adapters by viewModel.adapters.collectAsState()
+    val sessionAlerts by viewModel.siteSessionAlerts.collectAsState()
     val displayConfig by viewModel.bookshelfDisplayConfig.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var showSessionAlertsDialog by remember { mutableStateOf(false) }
     var novelPendingHistoryClear by remember { mutableStateOf<Novel?>(null) }
 
     // グループごとの折りたたみ状態（true = 折りたたみ中・画面遷移しても保持）
     val collapsedGroupKeys = viewModel.bookshelfCollapsedGroupKeys
 
     val adaptersById = remember(adapters) { adapters.associateBy { it.id } }
+    val activeSessionAlerts = remember(sessionAlerts, adaptersById) {
+        sessionAlerts.filter { adaptersById[it.adapterId]?.isEnabled == true }
+    }
     val activeTab = displayConfig.activeTab
     val currentSort = displayConfig.currentSort()
 
@@ -258,6 +264,34 @@ fun BookshelfScreen(
                 }
             }
 
+            // Cookie切れ・サイト側確認が必要なサイトがあるときのみコンパクトな警告バナーを表示
+            if (activeSessionAlerts.isNotEmpty()) {
+                BookshelfSessionAlertBanner(
+                    alerts = activeSessionAlerts,
+                    onOpen = {
+                        if (activeSessionAlerts.size == 1) {
+                            val alert = activeSessionAlerts.first()
+                            adaptersById[alert.adapterId]?.let { adapter ->
+                                viewModel.openSiteBrowser(
+                                    adapter = adapter,
+                                    returnTo = Screen.Bookshelf,
+                                    overrideUrl = alert.sampleUrl
+                                )
+                            }
+                        } else {
+                            showSessionAlertsDialog = true
+                        }
+                    },
+                    onDismissSingle = {
+                        if (activeSessionAlerts.size == 1) {
+                            viewModel.clearSiteSessionAlert(activeSessionAlerts.first().adapterId)
+                        } else {
+                            showSessionAlertsDialog = true
+                        }
+                    }
+                )
+            }
+
             if (novels.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -410,6 +444,70 @@ fun BookshelfScreen(
         )
     }
 
+    if (showSessionAlertsDialog && activeSessionAlerts.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showSessionAlertsDialog = false },
+            title = { Text("確認・ログインが必要なサイト") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "更新時にCookie切れ・確認画面・ログイン要求が検知されたサイトです。ブラウザで開いて確認を完了してください。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    activeSessionAlerts.forEach { alert ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = alert.adapterName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${alert.detectedAt} ・ ${alert.reason}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    showSessionAlertsDialog = false
+                                    adaptersById[alert.adapterId]?.let { adapter ->
+                                        viewModel.openSiteBrowser(
+                                            adapter = adapter,
+                                            returnTo = Screen.Bookshelf,
+                                            overrideUrl = alert.sampleUrl
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("開く")
+                            }
+                            IconButton(
+                                onClick = { viewModel.clearSiteSessionAlert(alert.adapterId) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSessionAlertsDialog = false }) { Text("閉じる") }
+            }
+        )
+    }
+
     novelPendingHistoryClear?.let { target ->
         AlertDialog(
             onDismissRequest = { novelPendingHistoryClear = null },
@@ -440,6 +538,81 @@ fun BookshelfScreen(
             }
         )
     }
+}
+
+@Composable
+private fun BookshelfSessionAlertBanner(
+    alerts: List<SiteSessionAlert>,
+    onOpen: () -> Unit,
+    onDismissSingle: () -> Unit
+) {
+    val first = alerts.firstOrNull() ?: return
+    val label = if (alerts.size == 1) {
+        "「${first.adapterName}」の確認・ログインが必要です"
+    } else {
+        "「${first.adapterName}」ほか${alerts.size - 1}サイトの確認・ログインが必要です"
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Cookie切れや確認画面を検知 (${first.detectedAt})・タップで開く",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = onOpen,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (alerts.size == 1) "開く" else "確認",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+            IconButton(
+                onClick = onDismissSingle,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "警告を閉じる",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -53,12 +54,16 @@ class ScriptExecutionBridge(
             destroy()
             suspendCancellableCoroutine { cont ->
                 val wv = WebView(context)
+                runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(wv, true)
+                }
                 wv.settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     loadsImagesAutomatically = false
                     blockNetworkImage = true
-                    userAgentString = DEFAULT_UA
                 }
                 val bridge = AppBridge(
                     repository = repository,
@@ -452,13 +457,17 @@ class ScriptExecutionBridge(
         onReady: (WebView) -> Unit
     ) {
         val webView = WebView(context)
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+        }
         var isDestroyed = false
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             loadsImagesAutomatically = false
             blockNetworkImage = true
-            userAgentString = DEFAULT_UA
         }
 
         val bridge = AppBridge(
@@ -501,8 +510,6 @@ class ScriptExecutionBridge(
     }
 
     companion object {
-        private const val DEFAULT_UA =
-            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         private const val BATCH_INDEX_TIMEOUT_MS = 60_000L
         private const val BATCH_FULL_INDEX_TIMEOUT_MS = 90_000L
         private const val SINGLE_INDEX_TIMEOUT_MS = 7_200_000L

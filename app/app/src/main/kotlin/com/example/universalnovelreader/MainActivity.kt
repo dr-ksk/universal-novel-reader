@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
         // バックグラウンド定期更新の結果を復帰時に反映
         viewModel.loadBookshelf()
         viewModel.reloadAutoSyncSettings()
+        viewModel.reloadSiteSessionAlerts()
     }
 
     override fun onNewIntent(intent: Intent) {

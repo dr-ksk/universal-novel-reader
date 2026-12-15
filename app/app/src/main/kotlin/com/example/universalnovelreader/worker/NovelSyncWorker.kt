@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -48,7 +49,11 @@ class NovelSyncWorker(
         val context = applicationContext
         val repository = NovelRepository(context)
         val cacheManager = CacheManager(context)
-        val httpClient = NativeHttpClient()
+        val httpClient = NativeHttpClient(
+            cookieProvider = { url ->
+                runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+            }
+        )
         val adapterManager = SiteAdapterManager(context, repository, cacheManager, httpClient)
         val settings = AutoSyncManager.loadSettings(context)
 

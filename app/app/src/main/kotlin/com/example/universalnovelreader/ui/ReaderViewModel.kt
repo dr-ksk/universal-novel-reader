@@ -2,6 +2,7 @@ package com.example.universalnovelreader.ui
 
 import android.app.Application
 import android.net.Uri
+import android.webkit.CookieManager
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -27,6 +28,9 @@ import com.example.universalnovelreader.data.storage.ActivityLogEntry
 import com.example.universalnovelreader.data.storage.ActivityLogLevel
 import com.example.universalnovelreader.data.storage.ActivityLogStore
 import com.example.universalnovelreader.data.storage.CacheManager
+import com.example.universalnovelreader.data.storage.SiteSessionAlert
+import com.example.universalnovelreader.data.storage.SiteSessionAlertStore
+import com.example.universalnovelreader.data.storage.SiteSessionUrlResolver
 import com.example.universalnovelreader.ui.bookshelf.BookshelfDisplayConfig
 import com.example.universalnovelreader.ui.bookshelf.BookshelfDisplayPrefs
 import com.example.universalnovelreader.ui.bookshelf.BookshelfSortField
@@ -59,13 +63,22 @@ sealed class Screen {
     object AdapterStudio : Screen()
     object AdapterMarket : Screen()
     data class AdapterEdit(val adapterId: Long? = null) : Screen()
+    data class SiteBrowser(
+        val adapterId: Long,
+        val initialUrl: String,
+        val returnTo: Screen = Screen.AdapterStudio
+    ) : Screen()
     data class ActivityLog(val returnTo: Screen = Screen.Settings) : Screen()
 }
 
 class ReaderViewModel(application: Application) : AndroidViewModel(application) {
     val repository = NovelRepository(application)
     val cacheManager = CacheManager(application)
-    val httpClient = NativeHttpClient()
+    val httpClient = NativeHttpClient(
+        cookieProvider = { url ->
+            runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+        }
+    )
     val csvSyncManager = CsvSyncManager(application, repository)
     val fullBackupManager = FullBackupManager(application, repository)
     val adapterManager = SiteAdapterManager(application, repository, cacheManager, httpClient)
@@ -149,9 +162,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     val isLoading = MutableStateFlow(SyncTaskCoordinator.isRunning.value)
     val statusMessage = MutableStateFlow<String?>(null)
     val activityLogs: StateFlow<List<ActivityLogEntry>> = ActivityLogStore.logs
+    val siteSessionAlerts: StateFlow<List<SiteSessionAlert>> = SiteSessionAlertStore.alerts
 
     init {
         ActivityLogStore.init(application)
+        SiteSessionAlertStore.init(application)
         viewModelScope.launch {
             SyncTaskCoordinator.isRunning.collect { running ->
                 isLoading.value = _localLoading.value || running
@@ -222,6 +237,38 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearActivityLogs() {
         ActivityLogStore.clear(getApplication())
+    }
+
+    fun reloadSiteSessionAlerts() {
+        SiteSessionAlertStore.reload(getApplication())
+    }
+
+    fun clearSiteSessionAlert(adapterId: Long) {
+        SiteSessionAlertStore.clearAlert(getApplication(), adapterId)
+    }
+
+    fun openSiteBrowser(
+        adapter: SiteAdapter,
+        returnTo: Screen,
+        overrideUrl: String? = null
+    ) {
+        val alertSampleUrl = overrideUrl
+            ?: _novels.value.let {
+                siteSessionAlerts.value.firstOrNull { a -> a.adapterId == adapter.id }?.sampleUrl
+            }
+        val matchingNovels = _novels.value.filter { it.siteAdapterId == adapter.id }
+        val initialUrl = SiteSessionUrlResolver.resolveInitialUrl(
+            adapter = adapter,
+            alertSampleUrl = alertSampleUrl,
+            matchingNovels = matchingNovels
+        )
+        navigateTo(
+            Screen.SiteBrowser(
+                adapterId = adapter.id,
+                initialUrl = initialUrl,
+                returnTo = returnTo
+            )
+        )
     }
 
     fun cancelCurrentOperation(): Boolean {
@@ -728,6 +775,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun setAdapterEnabled(id: Long, enabled: Boolean, onComplete: ((Int) -> Unit)? = null) {
         viewModelScope.launch {
             val reboundCount = repository.setAdapterEnabled(id, enabled)
+            if (!enabled) {
+                SiteSessionAlertStore.clearAlert(getApplication(), id)
+            }
             loadAdapters()
             loadBookshelf()
             _selectedNovel.value?.let { loadNovelDetail(it.id) }
@@ -742,6 +792,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val (deleted, reboundCount) = repository.deleteAdapter(id)
             if (deleted) {
+                SiteSessionAlertStore.clearAlert(getApplication(), id)
                 loadAdapters()
                 loadBookshelf()
                 _selectedNovel.value?.let { loadNovelDetail(it.id) }

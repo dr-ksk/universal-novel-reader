@@ -18,6 +18,7 @@ import com.example.universalnovelreader.ui.ReaderScreen
 import com.example.universalnovelreader.ui.ReaderViewModel
 import com.example.universalnovelreader.ui.Screen
 import com.example.universalnovelreader.ui.SettingsScreen
+import com.example.universalnovelreader.ui.SiteBrowserScreen
 
 @Composable
 fun MainNavigation(
@@ -38,6 +39,7 @@ fun MainNavigation(
             is Screen.AdapterStudio -> viewModel.navigateTo(Screen.Settings)
             is Screen.AdapterMarket -> viewModel.navigateTo(Screen.AdapterStudio)
             is Screen.AdapterEdit -> viewModel.navigateTo(Screen.AdapterStudio)
+            is Screen.SiteBrowser -> viewModel.navigateTo((currentScreen as Screen.SiteBrowser).returnTo)
             is Screen.ActivityLog -> viewModel.navigateTo((currentScreen as Screen.ActivityLog).returnTo)
             else -> {}
         }
@@ -73,6 +75,15 @@ fun MainNavigation(
         is Screen.AdapterEdit -> {
             AdapterEditScreen(
                 adapterIdToEdit = screen.adapterId,
+                viewModel = viewModel,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        is Screen.SiteBrowser -> {
+            SiteBrowserScreen(
+                adapterId = screen.adapterId,
+                initialUrl = screen.initialUrl,
+                returnTo = screen.returnTo,
                 viewModel = viewModel,
                 modifier = Modifier.fillMaxSize()
             )

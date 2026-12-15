@@ -31,7 +31,9 @@ data class RawHttpResponse(
     val body: String
 )
 
-class NativeHttpClient {
+class NativeHttpClient(
+    private val cookieProvider: ((String) -> String?)? = null
+) {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -60,6 +62,13 @@ class NativeHttpClient {
             "Accept-Language" to "ja,en-US;q=0.9,en;q=0.8"
         )
         defaultHeaders.putAll(customHeaders)
+        val hasExplicitCookie = defaultHeaders.keys.any { it.equals("Cookie", ignoreCase = true) }
+        if (!hasExplicitCookie) {
+            val savedCookie = runCatching { cookieProvider?.invoke(url) }.getOrNull()
+            if (!savedCookie.isNullOrBlank()) {
+                defaultHeaders["Cookie"] = savedCookie
+            }
+        }
         val headersBuilder = Headers.Builder()
         for ((k, v) in defaultHeaders) {
             headersBuilder.add(k, v)
@@ -94,6 +103,13 @@ class NativeHttpClient {
         )
         // カスタムヘッダー（Cookieやサイト別UA）を上書き・合成
         defaultHeaders.putAll(customHeaders)
+        val hasExplicitCookie = defaultHeaders.keys.any { it.equals("Cookie", ignoreCase = true) }
+        if (!hasExplicitCookie) {
+            val savedCookie = runCatching { cookieProvider?.invoke(url) }.getOrNull()
+            if (!savedCookie.isNullOrBlank()) {
+                defaultHeaders["Cookie"] = savedCookie
+            }
+        }
         if (!etag.isNullOrBlank()) {
             defaultHeaders["If-None-Match"] = etag
         }

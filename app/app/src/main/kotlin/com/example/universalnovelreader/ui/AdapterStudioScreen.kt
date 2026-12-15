@@ -35,6 +35,8 @@ fun AdapterStudioScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val adapters by viewModel.adapters.collectAsState()
+    val sessionAlerts by viewModel.siteSessionAlerts.collectAsState()
+    val alertedAdapterIds = remember(sessionAlerts) { sessionAlerts.map { it.adapterId }.toSet() }
 
     var showImportDialog by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
@@ -176,12 +178,16 @@ fun AdapterStudioScreen(
                 items(sortedAdapters, key = { it.id }) { adapter ->
                     AdapterListItem(
                         adapter = adapter,
+                        hasSessionAlert = adapter.id in alertedAdapterIds,
                         onToggleEnabled = { enabled ->
                             viewModel.setAdapterEnabled(adapter.id, enabled) { reboundCount ->
                                 val status = if (enabled) "有効" else "無効"
                                 val suffix = if (reboundCount > 0) "（${reboundCount}作品の紐付けを更新）" else ""
                                 Toast.makeText(context, "「${adapter.name}」を${status}にしました$suffix", Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        onOpenBrowser = {
+                            viewModel.openSiteBrowser(adapter = adapter, returnTo = Screen.AdapterStudio)
                         },
                         onEdit = { viewModel.navigateTo(Screen.AdapterEdit(adapter.id)) },
                         onDelete = {
@@ -304,7 +310,9 @@ fun AdapterStudioScreen(
 @Composable
 fun AdapterListItem(
     adapter: SiteAdapter,
+    hasSessionAlert: Boolean = false,
     onToggleEnabled: (Boolean) -> Unit,
+    onOpenBrowser: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -366,6 +374,22 @@ fun AdapterListItem(
                         )
                     }
                 }
+                if (hasSessionAlert && adapter.isEnabled) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.extraSmall
+                    ) {
+                        Text(
+                            text = "要確認",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (!adapter.isEnabled) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Surface(
@@ -404,6 +428,21 @@ fun AdapterListItem(
                 onCheckedChange = onToggleEnabled
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onOpenBrowser,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Language,
+                        contentDescription = "サイトを開く・ログイン",
+                        tint = if (hasSessionAlert && adapter.isEnabled) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 IconButton(
                     onClick = onEdit,
                     modifier = Modifier.size(36.dp)

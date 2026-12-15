@@ -10,7 +10,9 @@ import com.example.universalnovelreader.data.model.EpisodeCacheData
 import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.model.SiteAdapter
 import com.example.universalnovelreader.data.storage.CacheManager
+import com.example.universalnovelreader.data.storage.SiteSessionAlertStore
 import com.example.universalnovelreader.data.util.DateTimeNormalizer
+import com.example.universalnovelreader.engine.ChallengeOrAuthPageException
 import com.example.universalnovelreader.engine.IndexSaveGuard
 import com.example.universalnovelreader.engine.ScriptExecutionBridge
 import kotlinx.coroutines.CancellationException
@@ -211,6 +213,30 @@ class SiteAdapterManager(
         }
     }
 
+    private fun isSessionAuthThrowable(error: Throwable?): Boolean {
+        if (error == null) return false
+        if (error is ChallengeOrAuthPageException) return true
+        if (error is HttpStatusException && (error.statusCode == 401 || error.statusCode == 403)) return true
+        if (error is EpisodeLockedException && IndexSaveGuard.isAuthErrorMessage(error.reason)) return true
+        return IndexSaveGuard.isAuthErrorMessage(error.message)
+    }
+
+    private fun recordSessionAlertIfNeeded(adapter: SiteAdapter, url: String, error: Throwable?) {
+        if (!isSessionAuthThrowable(error)) return
+        val reason = when (error) {
+            is HttpStatusException -> "HTTP ${error.statusCode}（確認・ログインが必要）"
+            is ChallengeOrAuthPageException -> "サイト側の確認画面またはログインが必要"
+            else -> error?.message?.take(80)?.ifBlank { "確認・ログインが必要" } ?: "確認・ログインが必要"
+        }
+        SiteSessionAlertStore.recordAlert(
+            context = context,
+            adapterId = adapter.id,
+            adapterName = adapter.name,
+            sampleUrl = url,
+            reason = reason
+        )
+    }
+
     /**
      * 目次の同期＆更新チェック。
      * - allowConditionalCache=true の場合、ETag / Last-Modified で 304 Not Modified 高速スキップ
@@ -221,9 +247,11 @@ class SiteAdapterManager(
         allowConditionalCache: Boolean = false,
         syosetuMetaHint: SyosetuNovelMeta? = null
     ): Result<SyncIndexOutcome> = withContext(Dispatchers.IO) {
+        var resolvedAdapter: SiteAdapter? = null
         try {
             val adapter = getAdapterForUrl(topUrl)
                 ?: return@withContext Result.failure(IllegalStateException("No adapter registered for: ${urlDomain(topUrl)}"))
+            resolvedAdapter = adapter
 
             if (adapter.adapterType == "yaml") {
                 val yamlAdapter = YamlJsoupAdapter(adapter.content)
@@ -250,6 +278,7 @@ class SiteAdapterManager(
                             now = now
                         )
                         if (tailOutcome != null) {
+                            SiteSessionAlertStore.clearAlert(context, adapter.id)
                             return@withContext Result.success(tailOutcome)
                         }
                     }
@@ -285,6 +314,7 @@ class SiteAdapterManager(
                                 httpLastModified = condRes.lastModified ?: novel.httpLastModified
                             )
                             repository.updateNovel(untouched)
+                            SiteSessionAlertStore.clearAlert(context, adapter.id)
                             return@withContext Result.success(
                                 SyncIndexOutcome(novel = untouched, wasNotModified = true)
                             )
@@ -391,6 +421,7 @@ class SiteAdapterManager(
                 }
                 repository.upsertEpisodesInTransaction(novelId, episodesToUpsert)
 
+                SiteSessionAlertStore.clearAlert(context, adapter.id)
                 Result.success(SyncIndexOutcome(novel = novel, wasNotModified = false))
             } else {
                 // JavaScript形式アダプターの実行（allowConditionalCache=true が一括更新・定期更新）
@@ -403,15 +434,19 @@ class SiteAdapterManager(
                     val wasNotModified = jsResult.getOrDefault(false)
                     val novel = repository.findNovelByNormalizedUrl(topUrl)
                         ?: return@withContext Result.failure(IllegalStateException("Novel saved by script could not be found"))
+                    SiteSessionAlertStore.clearAlert(context, adapter.id)
                     Result.success(SyncIndexOutcome(novel = novel, wasNotModified = wasNotModified))
                 } else {
-                    Result.failure(jsResult.exceptionOrNull() ?: Exception("Unknown JS execution error"))
+                    val err = jsResult.exceptionOrNull() ?: Exception("Unknown JS execution error")
+                    recordSessionAlertIfNeeded(adapter, topUrl, err)
+                    Result.failure(err)
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             e.printStackTrace()
+            resolvedAdapter?.let { recordSessionAlertIfNeeded(it, topUrl, e) }
             Result.failure(e)
         }
     }
@@ -557,6 +592,7 @@ class SiteAdapterManager(
             if (adapter.adapterType == "yaml") {
                 val yamlAdapter = YamlJsoupAdapter(adapter.content)
                 val cacheData = fetchAndCacheEpisodeYaml(novelId, episode, yamlAdapter)
+                SiteSessionAlertStore.clearAlert(context, adapter.id)
                 Result.success(cacheData)
             } else {
                 if (forceRefresh) {
@@ -566,18 +602,22 @@ class SiteAdapterManager(
                 if (jsResult.isSuccess) {
                     val newlyCached = cacheManager.getEpisode(novelId, episode.episodeIndex)
                     if (newlyCached != null) {
+                        SiteSessionAlertStore.clearAlert(context, adapter.id)
                         Result.success(newlyCached)
                     } else {
                         Result.failure(IllegalStateException("Script finished but no episode cache was created"))
                     }
                 } else {
-                    Result.failure(jsResult.exceptionOrNull() ?: Exception("JS episode parse error"))
+                    val err = jsResult.exceptionOrNull() ?: Exception("JS episode parse error")
+                    recordSessionAlertIfNeeded(adapter, episode.url, err)
+                    Result.failure(err)
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             e.printStackTrace()
+            getAdapterForUrl(episode.url)?.let { recordSessionAlertIfNeeded(it, episode.url, e) }
             Result.failure(e)
         }
     }
@@ -792,6 +832,10 @@ class SiteAdapterManager(
                                     }
                                 } else {
                                     errorCount.incrementAndGet()
+                                    val errMsg = res.exceptionOrNull()?.message
+                                    if (!errMsg.isNullOrBlank()) {
+                                        onProgress("更新失敗: ${novel.title} — $errMsg")
+                                    }
                                 }
                                 if (idx < domainItems.lastIndex) {
                                     // 304 Not Modified の軽量応答後は 150ms、200 OK 取得後は 1000ms の安全待機
