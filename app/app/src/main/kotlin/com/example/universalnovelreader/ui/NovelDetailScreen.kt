@@ -493,9 +493,10 @@ fun EpisodeItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            if (!episode.chapterTitle.isNullOrEmpty()) {
+            val validChapter = episode.chapterTitle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            if (validChapter != null) {
                 Text(
-                    text = episode.chapterTitle,
+                    text = validChapter,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )

@@ -607,7 +607,9 @@ class NovelRepository(context: Context) {
             for (incoming in episodes) {
                 val existing = existingByUrl[incoming.url]
                 if (existing != null) {
-                    val mergedChapter = incoming.chapterTitle ?: existing.chapterTitle
+                    val cleanIncomingChapter = incoming.chapterTitle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    val cleanExistingChapter = existing.chapterTitle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    val mergedChapter = cleanIncomingChapter ?: cleanExistingChapter
                     val mergedUpdatedAt = incoming.updatedAtSite ?: existing.updatedAtSite
                     val changed = existing.episodeIndex != incoming.episodeIndex ||
                         existing.chapterTitle != mergedChapter ||
@@ -619,7 +621,7 @@ class NovelRepository(context: Context) {
                     if (changed) {
                         val values = ContentValues().apply {
                             put("episode_index", incoming.episodeIndex)
-                            put("chapter_title", mergedChapter)
+                            if (mergedChapter != null) put("chapter_title", mergedChapter) else putNull("chapter_title")
                             put("title", incoming.title)
                             put("updated_at_site", mergedUpdatedAt)
                             put("is_locked", if (incoming.isLocked) 1 else 0)
@@ -763,7 +765,8 @@ class NovelRepository(context: Context) {
         id = c.getLong(c.getColumnIndexOrThrow("id")),
         novelId = c.getLong(c.getColumnIndexOrThrow("novel_id")),
         episodeIndex = c.getInt(c.getColumnIndexOrThrow("episode_index")),
-        chapterTitle = c.getString(c.getColumnIndexOrThrow("chapter_title")),
+        chapterTitle = c.getString(c.getColumnIndexOrThrow("chapter_title"))
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
         title = c.getString(c.getColumnIndexOrThrow("title")),
         url = c.getString(c.getColumnIndexOrThrow("url")),
         isRead = c.getInt(c.getColumnIndexOrThrow("is_read")) == 1,

@@ -60,16 +60,21 @@ class CacheManager(private val context: Context) {
                 }
             }
 
+            fun optNonNull(key: String): String? {
+                if (json.isNull(key)) return null
+                return json.optString(key, "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            }
+
             EpisodeCacheData(
                 novelId = json.getLong("novelId"),
                 episodeIndex = json.getInt("episodeIndex"),
                 episodeTitle = json.getString("episodeTitle"),
-                chapterTitle = json.optString("chapterTitle").takeIf { it.isNotEmpty() },
+                chapterTitle = optNonNull("chapterTitle"),
                 contentHtml = json.getString("contentHtml"),
                 cachedAt = json.optString("cachedAt"),
                 sourceUrl = json.getString("sourceUrl"),
-                prevUrl = json.optString("prevUrl").takeIf { it.isNotEmpty() },
-                nextUrl = json.optString("nextUrl").takeIf { it.isNotEmpty() },
+                prevUrl = optNonNull("prevUrl"),
+                nextUrl = optNonNull("nextUrl"),
                 images = imagesList
             )
         } catch (e: Exception) {

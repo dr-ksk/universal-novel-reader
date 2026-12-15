@@ -65,7 +65,7 @@ class ScriptPersistenceHandler(
         val json = JSONObject(jsonString)
         val topUrl = json.getString("topUrl")
         val totalCount = json.getInt("totalCount")
-        val remoteLastUp = json.optString("lastUpdatedAt").takeIf { it.isNotBlank() }
+        val remoteLastUp = json.optNonNullString("lastUpdatedAt")
         val episodesArray = json.getJSONArray("episodes")
 
         val novel = repository.findNovelByNormalizedUrl(topUrl)
@@ -83,11 +83,11 @@ class ScriptPersistenceHandler(
             val epUrl = epObj.getString("url")
             val epTitle = epObj.getString("title")
             val epIndex = epObj.getInt("index")
-            val chapter = epObj.optString("chapter").takeIf { it.isNotEmpty() }
-            val updatedAt = epObj.optString("updatedAt").takeIf { it.isNotEmpty() }
-            val contentHtml = epObj.optString("contentHtml").takeIf { it.isNotEmpty() }
+            val chapter = epObj.optNonNullString("chapter")
+            val updatedAt = epObj.optNonNullString("updatedAt")
+            val contentHtml = epObj.optNonNullString("contentHtml")
             val isLocked = epObj.optBoolean("isLocked", false)
-            val lockReason = epObj.optString("lockReason").takeIf { it.isNotEmpty() }
+            val lockReason = epObj.optNonNullString("lockReason")
                 ?: if (isLocked) DEFAULT_EPISODE_LOCK_REASON else null
             epUpdatedDates.add(updatedAt)
             val episode = Episode(
@@ -142,8 +142,8 @@ class ScriptPersistenceHandler(
         val json = JSONObject(jsonString)
         val topUrl = json.getString("topUrl")
         val title = json.getString("title")
-        val author = json.optString("author", "")
-        val synopsis = json.optString("synopsis", "")
+        val author = json.optNonNullString("author") ?: ""
+        val synopsis = json.optNonNullString("synopsis") ?: ""
         val episodesArray = json.getJSONArray("episodes")
 
         val novel = repository.findNovelByNormalizedUrl(topUrl)
@@ -166,7 +166,7 @@ class ScriptPersistenceHandler(
         val epUpdatedDates = mutableListOf<String?>()
         for (i in 0 until episodesArray.length()) {
             val epObj = episodesArray.getJSONObject(i)
-            epUpdatedDates.add(epObj.optString("updatedAt").takeIf { it.isNotEmpty() })
+            epUpdatedDates.add(epObj.optNonNullString("updatedAt"))
         }
         val resolvedUpdatedAt = DateTimeNormalizer.resolveNovelUpdatedAt(
             episodeUpdatedAts = epUpdatedDates,
@@ -209,11 +209,11 @@ class ScriptPersistenceHandler(
             val epObj = episodesArray.getJSONObject(i)
             val epUrl = epObj.getString("url")
             val epTitle = epObj.getString("title")
-            val chapter = epObj.optString("chapter").takeIf { it.isNotEmpty() }
-            val updatedAt = epObj.optString("updatedAt").takeIf { it.isNotEmpty() }
-            val contentHtml = epObj.optString("contentHtml").takeIf { it.isNotEmpty() }
+            val chapter = epObj.optNonNullString("chapter")
+            val updatedAt = epObj.optNonNullString("updatedAt")
+            val contentHtml = epObj.optNonNullString("contentHtml")
             val isLocked = epObj.optBoolean("isLocked", false)
-            val lockReason = epObj.optString("lockReason").takeIf { it.isNotEmpty() }
+            val lockReason = epObj.optNonNullString("lockReason")
                 ?: if (isLocked) DEFAULT_EPISODE_LOCK_REASON else null
             val epIndex = epObj.optInt("index", i + 1)
 
@@ -260,7 +260,7 @@ class ScriptPersistenceHandler(
         val episodeUrl = json.getString("episodeUrl")
         val isLocked = json.optBoolean("isLocked", false)
         if (isLocked) {
-            val reason = json.optString("lockReason").takeIf { it.isNotEmpty() }
+            val reason = json.optNonNullString("lockReason")
                 ?: DEFAULT_EPISODE_LOCK_REASON
             markEpisodeLocked(episodeUrl, reason)
             return@withContext SaveEpisodeOutcome.Locked(episodeUrl, reason)
@@ -268,8 +268,8 @@ class ScriptPersistenceHandler(
 
         val episodeTitle = json.getString("episodeTitle")
         val contentHtml = json.getString("contentHtml")
-        val prevUrl = json.optString("prevUrl").takeIf { it.isNotEmpty() }
-        val nextUrl = json.optString("nextUrl").takeIf { it.isNotEmpty() }
+        val prevUrl = json.optNonNullString("prevUrl")
+        val nextUrl = json.optNonNullString("nextUrl")
 
         val episode = repository.getEpisodeByUrl(episodeUrl)
             ?: return@withContext SaveEpisodeOutcome.Ignored
@@ -295,6 +295,12 @@ class ScriptPersistenceHandler(
             repository.markEpisodeLocked(episode.id, finalReason)
         }
         finalReason
+    }
+
+    private fun JSONObject.optNonNullString(key: String): String? {
+        if (isNull(key)) return null
+        val value = optString(key, "")
+        return value.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
     }
 
     private fun nowTimestamp(): String {
