@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.universalnovelreader.data.model.Episode
 import com.example.universalnovelreader.data.model.Novel
+import com.example.universalnovelreader.ui.components.LazyColumnFastScrollbar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,13 +142,16 @@ fun NovelDetailScreen(
         modifier = modifier
     ) { padding ->
         novel?.let { n ->
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(bottom = 16.dp)
+                    .padding(padding)
             ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
                 // アダプター未登録時／保留昇格時の案内カード（スクロール連動）
                 if (adapter == null) {
                     item(key = "__notice_card__") {
@@ -358,6 +362,17 @@ fun NovelDetailScreen(
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 }
+                }
+                LazyColumnFastScrollbar(
+                    listState = listState,
+                    bubbleLabelProvider = { idx ->
+                        if (idx < episodeStartOffset) {
+                            "作品情報"
+                        } else {
+                            displayEpisodes.getOrNull(idx - episodeStartOffset)?.let { "第${it.episodeIndex}話" }
+                        }
+                    }
+                )
             }
         }
     }

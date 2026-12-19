@@ -40,6 +40,7 @@ import com.example.universalnovelreader.ui.bookshelf.BookshelfTab
 import com.example.universalnovelreader.ui.bookshelf.NovelGroup
 import com.example.universalnovelreader.ui.bookshelf.SortDirection
 import com.example.universalnovelreader.ui.bookshelf.TabSortOption
+import com.example.universalnovelreader.ui.components.LazyColumnFastScrollbar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -475,37 +476,47 @@ fun BookshelfScreen(
                 }
             } else if (activeTab == BookshelfTab.ALL) {
                 key(activeTab, isFiltering) {
-                    LazyColumn(
-                        state = activeListState,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(sortedAllNovels, key = { it.id }) { novel ->
-                            NovelRowItem(
-                                novel = novel,
-                                sortOption = currentSort,
-                                showAuthor = true,
-                                onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) },
-                                onLongClick = {
-                                    if (novel.hasReadingHistory()) {
-                                        novelPendingHistoryClear = novel
-                                    } else {
-                                        Toast.makeText(context, "この作品の読書履歴はありません", Toast.LENGTH_SHORT).show()
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = activeListState,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(sortedAllNovels, key = { it.id }) { novel ->
+                                NovelRowItem(
+                                    novel = novel,
+                                    sortOption = currentSort,
+                                    showAuthor = true,
+                                    onClick = { viewModel.navigateTo(Screen.NovelDetail(novel.id)) },
+                                    onLongClick = {
+                                        if (novel.hasReadingHistory()) {
+                                            novelPendingHistoryClear = novel
+                                        } else {
+                                            Toast.makeText(context, "この作品の読書履歴はありません", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
-                                }
-                            )
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant
-                            )
+                                )
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            }
                         }
+                        LazyColumnFastScrollbar(
+                            listState = activeListState,
+                            bubbleLabelProvider = { idx ->
+                                if (sortedAllNovels.isEmpty()) null
+                                else "${(idx + 1).coerceIn(1, sortedAllNovels.size)} / ${sortedAllNovels.size}"
+                            }
+                        )
                     }
                 }
             } else {
                 key(activeTab, isFiltering) {
-                    LazyColumn(
-                        state = activeListState,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = activeListState,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
                     // グループ一括開閉の控えめな行（スクロールと一緒に流れるため表示領域を圧迫しない）
                     if (groupedNovels.isNotEmpty()) {
                         item(key = "__group_toggle_all__") {
@@ -580,7 +591,16 @@ fun BookshelfScreen(
                             }
                         }
                     }
-                }
+                        }
+                        LazyColumnFastScrollbar(
+                            listState = activeListState,
+                            bubbleLabelProvider = { idx ->
+                                val total = activeListState.layoutInfo.totalItemsCount
+                                if (total <= 0) null
+                                else "${((idx.toFloat() / (total - 1).coerceAtLeast(1)) * 100f).toInt().coerceIn(0, 100)}%"
+                            }
+                        )
+                    }
                 }
             }
         }
