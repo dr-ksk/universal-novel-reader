@@ -180,7 +180,7 @@ fun BookshelfScreen(
                 )
             }
 
-            // 2列目: 追加・更新・設定・並び順・昇順/降順矢印を1列に統合
+            // 2列目: 左に新規追加(＋)、右に並び順・昇順/降順・検索・更新・設定を集約
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -189,10 +189,77 @@ fun BookshelfScreen(
             ) {
                 IconButton(
                     onClick = { showAddDialog = true },
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(38.dp)
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "小説追加")
                 }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // 並び順チップ（タップで詳細選択ボトムシート）
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.clickable { showSortSheet = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = "並び順設定",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = shortSortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { viewModel.toggleBookshelfSortDirection() },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = if (currentSort.direction == SortDirection.DESC) {
+                            Icons.Default.ArrowDownward
+                        } else {
+                            Icons.Default.ArrowUpward
+                        },
+                        contentDescription = "昇順・降順を切り替え",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        if (isSearchOpen) {
+                            focusManager.clearFocus()
+                            viewModel.closeBookshelfSearch()
+                        } else {
+                            viewModel.openBookshelfSearch()
+                        }
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = if (isSearchOpen) "検索を閉じる" else "本棚を検索",
+                        tint = if (isSearchOpen || isFiltering) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            LocalContentColor.current
+                        }
+                    )
+                }
+
                 IconButton(
                     onClick = {
                         if (isLoading) {
@@ -215,7 +282,7 @@ fun BookshelfScreen(
                             }
                         }
                     },
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     if (isLoading) {
                         CircularProgressIndicator(
@@ -226,75 +293,12 @@ fun BookshelfScreen(
                         Icon(Icons.Default.Sync, contentDescription = "一括更新チェック")
                     }
                 }
+
                 IconButton(
                     onClick = { viewModel.navigateTo(Screen.Settings) },
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(Icons.Default.Settings, contentDescription = "設定・データ管理")
-                }
-                IconButton(
-                    onClick = {
-                        if (isSearchOpen) {
-                            focusManager.clearFocus()
-                            viewModel.closeBookshelfSearch()
-                        } else {
-                            viewModel.openBookshelfSearch()
-                        }
-                    },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = if (isSearchOpen) "検索を閉じる" else "本棚を検索",
-                        tint = if (isSearchOpen || isFiltering) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            LocalContentColor.current
-                        }
-                    )
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                // 並び順チップ（タップで詳細選択ボトムシート）
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.clickable { showSortSheet = true }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Sort,
-                            contentDescription = "並び順設定",
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Text(
-                            text = shortSortLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = { viewModel.toggleBookshelfSortDirection() },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = if (currentSort.direction == SortDirection.DESC) {
-                            Icons.Default.ArrowDownward
-                        } else {
-                            Icons.Default.ArrowUpward
-                        },
-                        contentDescription = "昇順・降順を切り替え",
-                        modifier = Modifier.size(20.dp)
-                    )
                 }
             }
 
