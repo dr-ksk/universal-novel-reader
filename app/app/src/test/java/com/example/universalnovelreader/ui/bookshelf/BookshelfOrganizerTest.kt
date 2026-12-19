@@ -159,4 +159,30 @@ class BookshelfOrganizerTest {
         assertEquals(false, cleared.hasReadingHistory())
         assertEquals(20, cleared.remainingUnreadCount())
     }
+
+    @Test
+    fun filterNovels_matchesTitleAuthorSiteCaseAndKanaInsensitivelyWithAndTokens() {
+        // 空クエリは全件返す
+        assertEquals(sampleNovels.size, BookshelfOrganizer.filterNovels(sampleNovels, "   ", adapters).size)
+
+        // タイトル部分一致（カタカナ -> ひらがな表記ゆれ吸収）
+        val byKana = BookshelfOrganizer.filterNovels(sampleNovels, "ウサギ", adapters)
+        assertEquals(listOf(1L), byKana.map { it.id })
+
+        // 大文字小文字・全角半角吸収
+        val byCase = BookshelfOrganizer.filterNovels(sampleNovels, "ａｌｐｈａ", adapters)
+        assertEquals(listOf(3L), byCase.map { it.id })
+
+        // 作者名で絞り込み
+        val byAuthor = BookshelfOrganizer.filterNovels(sampleNovels, "佐藤", adapters)
+        assertEquals(listOf(1L, 3L), byAuthor.map { it.id })
+
+        // スペース区切り AND（作者＋タイトル）
+        val byAnd = BookshelfOrganizer.filterNovels(sampleNovels, "佐藤　冒険", adapters)
+        assertEquals(listOf(1L), byAnd.map { it.id })
+
+        // サイト名で絞り込み
+        val bySite = BookshelfOrganizer.filterNovels(sampleNovels, "かくよむ", adapters)
+        assertEquals(listOf(2L), bySite.map { it.id })
+    }
 }

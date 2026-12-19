@@ -143,6 +143,26 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     // 本棚のグループ折りたたみ状態（画面遷移しても維持）
     val bookshelfCollapsedGroupKeys = mutableStateMapOf<String, Boolean>()
 
+    // 本棚の検索バー開閉・クエリ（作品から戻っても絞り込み状態を維持）
+    private val _isBookshelfSearchOpen = MutableStateFlow(false)
+    val isBookshelfSearchOpen: StateFlow<Boolean> = _isBookshelfSearchOpen.asStateFlow()
+
+    private val _bookshelfSearchQuery = MutableStateFlow("")
+    val bookshelfSearchQuery: StateFlow<String> = _bookshelfSearchQuery.asStateFlow()
+
+    fun openBookshelfSearch() {
+        _isBookshelfSearchOpen.value = true
+    }
+
+    fun updateBookshelfSearchQuery(query: String) {
+        _bookshelfSearchQuery.value = query
+    }
+
+    fun closeBookshelfSearch() {
+        _bookshelfSearchQuery.value = ""
+        _isBookshelfSearchOpen.value = false
+    }
+
     fun getBookshelfScrollPosition(tab: BookshelfTab): Pair<Int, Int> =
         bookshelfScrollPositions[tab] ?: (0 to 0)
 

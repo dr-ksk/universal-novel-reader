@@ -3,6 +3,7 @@ package com.example.universalnovelreader.ui
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,6 +13,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
@@ -19,8 +22,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.universalnovelreader.core.parser.UrlRegistrationStatus
@@ -41,16 +48,33 @@ fun BookshelfScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val novels by viewModel.novels.collectAsState()
     val adapters by viewModel.adapters.collectAsState()
     val sessionAlerts by viewModel.siteSessionAlerts.collectAsState()
     val displayConfig by viewModel.bookshelfDisplayConfig.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    val isSearchOpen by viewModel.isBookshelfSearchOpen.collectAsState()
+    val searchQuery by viewModel.bookshelfSearchQuery.collectAsState()
+    val isFiltering = searchQuery.isNotBlank()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showSessionAlertsDialog by remember { mutableStateOf(false) }
     var novelPendingHistoryClear by remember { mutableStateOf<Novel?>(null) }
+
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(isSearchOpen) {
+        if (isSearchOpen && searchQuery.isEmpty()) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    // 検索バー展開中は Android 戻るボタンで検索を閉じる
+    BackHandler(enabled = isSearchOpen) {
+        focusManager.clearFocus()
+        viewModel.closeBookshelfSearch()
+    }
 
     // グループごとの折りたたみ状態（true = 折りたたみ中・画面遷移しても保持）
     val collapsedGroupKeys = viewModel.bookshelfCollapsedGroupKeys
@@ -70,11 +94,14 @@ fun BookshelfScreen(
             firstVisibleItemScrollOffset = savedOffset
         )
     }
+    // 検索絞り込み中は専用 ListState を使い、通常本棚のスクロール位置を壊さない
+    val searchListState = remember(activeTab, searchQuery) { LazyListState() }
+    val activeListState = if (isFiltering) searchListState else listState
 
     LaunchedEffect(activeTab, listState) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (idx, off) ->
-                if (viewModel.novels.value.isNotEmpty()) {
+                if (viewModel.bookshelfSearchQuery.value.isBlank() && viewModel.novels.value.isNotEmpty()) {
                     viewModel.saveBookshelfScrollPosition(activeTab, idx, off)
                 }
             }
@@ -82,7 +109,7 @@ fun BookshelfScreen(
 
     DisposableEffect(activeTab, listState) {
         onDispose {
-            if (viewModel.novels.value.isNotEmpty()) {
+            if (viewModel.bookshelfSearchQuery.value.isBlank() && viewModel.novels.value.isNotEmpty()) {
                 viewModel.saveBookshelfScrollPosition(
                     activeTab,
                     listState.firstVisibleItemIndex,
@@ -97,21 +124,25 @@ fun BookshelfScreen(
     LaunchedEffect(activeTab, currentSort) {
         if (lastAppliedSort != currentSort) {
             lastAppliedSort = currentSort
-            listState.scrollToItem(0, 0)
+            activeListState.scrollToItem(0, 0)
         }
     }
 
-    val sortedAllNovels = remember(novels, currentSort, activeTab) {
+    val filteredNovels = remember(novels, searchQuery, adaptersById) {
+        BookshelfOrganizer.filterNovels(novels, searchQuery, adaptersById)
+    }
+
+    val sortedAllNovels = remember(filteredNovels, currentSort, activeTab) {
         if (activeTab == BookshelfTab.ALL) {
-            BookshelfOrganizer.sortNovels(novels, currentSort)
+            BookshelfOrganizer.sortNovels(filteredNovels, currentSort)
         } else {
             emptyList()
         }
     }
 
-    val groupedNovels = remember(novels, adaptersById, currentSort, activeTab) {
+    val groupedNovels = remember(filteredNovels, adaptersById, currentSort, activeTab) {
         if (activeTab != BookshelfTab.ALL) {
-            BookshelfOrganizer.groupNovels(novels, activeTab, currentSort, adaptersById)
+            BookshelfOrganizer.groupNovels(filteredNovels, activeTab, currentSort, adaptersById)
         } else {
             emptyList()
         }
@@ -201,6 +232,27 @@ fun BookshelfScreen(
                 ) {
                     Icon(Icons.Default.Settings, contentDescription = "設定・データ管理")
                 }
+                IconButton(
+                    onClick = {
+                        if (isSearchOpen) {
+                            focusManager.clearFocus()
+                            viewModel.closeBookshelfSearch()
+                        } else {
+                            viewModel.openBookshelfSearch()
+                        }
+                    },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = if (isSearchOpen) "検索を閉じる" else "本棚を検索",
+                        tint = if (isSearchOpen || isFiltering) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            LocalContentColor.current
+                        }
+                    )
+                }
 
                 Spacer(modifier = Modifier.weight(1f))
 
@@ -243,6 +295,67 @@ fun BookshelfScreen(
                         contentDescription = "昇順・降順を切り替え",
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+
+            // 検索バー（虫眼鏡ボタンで開閉）
+            if (isSearchOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { viewModel.updateBookshelfSearchQuery(it) },
+                        placeholder = {
+                            Text(
+                                text = "タイトル・作者などで検索",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { viewModel.updateBookshelfSearchQuery("") },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Clear,
+                                        contentDescription = "入力をクリア",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchFocusRequester)
+                    )
+                    TextButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            viewModel.closeBookshelfSearch()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("閉じる")
+                    }
                 }
             }
 
@@ -292,6 +405,33 @@ fun BookshelfScreen(
                 )
             }
 
+            // 検索絞り込み中のヒット件数バー
+            if (isFiltering && novels.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "検索結果: ${filteredNovels.size}件 / 全${novels.size}作品",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!isSearchOpen) {
+                        Text(
+                            text = "クリア",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { viewModel.closeBookshelfSearch() }
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
+
             if (novels.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -303,10 +443,30 @@ fun BookshelfScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            } else if (filteredNovels.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Text(
+                            text = "「${searchQuery.trim()}」に一致する作品はありません",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = { viewModel.updateBookshelfSearchQuery("") }) {
+                            Text("検索条件をクリア")
+                        }
+                    }
+                }
             } else if (activeTab == BookshelfTab.ALL) {
-                key(activeTab) {
+                key(activeTab, isFiltering) {
                     LazyColumn(
-                        state = listState,
+                        state = activeListState,
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(sortedAllNovels, key = { it.id }) { novel ->
@@ -331,9 +491,9 @@ fun BookshelfScreen(
                     }
                 }
             } else {
-                key(activeTab) {
+                key(activeTab, isFiltering) {
                     LazyColumn(
-                        state = listState,
+                        state = activeListState,
                         modifier = Modifier.fillMaxSize()
                     ) {
                     // グループ一括開閉の控えめな行（スクロールと一緒に流れるため表示領域を圧迫しない）
@@ -347,7 +507,7 @@ fun BookshelfScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${groupedNovels.size}グループ・計${novels.size}作品",
+                                    text = "${groupedNovels.size}グループ・計${filteredNovels.size}作品",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

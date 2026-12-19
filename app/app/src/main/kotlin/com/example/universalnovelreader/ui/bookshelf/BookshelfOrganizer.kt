@@ -4,6 +4,7 @@ import com.example.universalnovelreader.data.model.Novel
 import com.example.universalnovelreader.data.model.SiteAdapter
 import com.example.universalnovelreader.data.util.DateTimeNormalizer
 import java.text.Collator
+import java.text.Normalizer
 import java.util.Locale
 
 enum class BookshelfTab(val label: String) {
@@ -106,6 +107,47 @@ object BookshelfOrganizer {
      */
     fun effectiveLastReadAt(novel: Novel): String? {
         return DateTimeNormalizer.normalize(novel.lastReadAt)
+    }
+
+    /**
+     * 検索クエリ（半角/全角スペース区切り AND）で作品を絞り込む。
+     * タイトル・作者名・サイト名・URL に対し、大文字小文字・全角半角・ひらがな/カタカナの
+     * 表記ゆれを吸収した部分一致で判定する。
+     */
+    fun filterNovels(
+        novels: List<Novel>,
+        query: String,
+        adaptersById: Map<Long, SiteAdapter> = emptyMap()
+    ): List<Novel> {
+        val tokens = query
+            .trim()
+            .split(Regex("""[\s\u3000]+"""))
+            .map { normalizeForSearch(it) }
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return novels
+
+        return novels.filter { novel ->
+            val siteName = novel.siteAdapterId?.let { adaptersById[it]?.name }.orEmpty()
+            val haystack = normalizeForSearch(
+                "${novel.title}\n${novel.author}\n$siteName\n${novel.topUrl}"
+            )
+            tokens.all { token -> haystack.contains(token) }
+        }
+    }
+
+    internal fun normalizeForSearch(input: String): String {
+        if (input.isEmpty()) return ""
+        val nfkc = Normalizer.normalize(input, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+        val sb = StringBuilder(nfkc.length)
+        for (ch in nfkc) {
+            // カタカナ (ァ..ヶ) をひらがな (ぁ..ゖ) に寄せて表記ゆれを吸収
+            if (ch in '\u30A1'..'\u30F6') {
+                sb.append((ch.code - 0x60).toChar())
+            } else {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     /**
