@@ -169,7 +169,7 @@ fun DefaultReaderSettingsScreen(
 
                     HorizontalDivider()
 
-                    // 上下バーの常時表示設定
+                    // 上下バーの表示設定（基本表示・オフで非表示にして没入表示可能）
                     Text("読書画面の上下バー表示", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -179,7 +179,7 @@ fun DefaultReaderSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("上バーを常に表示", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "タイトル・戻る・再読み込み・表示設定バーを固定表示します",
+                                "オフにすると通常時は非表示になり、画面中央タップで表示できます（タイトル・戻る・再読み込み・表示設定）",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -200,7 +200,7 @@ fun DefaultReaderSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("下バーを常に表示", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "前の話・話数・次の話バーを固定表示します",
+                                "オフにすると通常時は非表示になり、画面中央タップで表示できます（非表示のままでも左右スワイプで話移動可）",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

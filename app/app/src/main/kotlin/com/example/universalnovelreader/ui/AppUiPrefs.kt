@@ -4,12 +4,12 @@ import android.content.Context
 
 data class AppUiSettings(
     val applyThemeToApp: Boolean = true,
-    val alwaysShowReaderTopBar: Boolean = false,
-    val alwaysShowReaderBottomBar: Boolean = false
+    val alwaysShowReaderTopBar: Boolean = true,
+    val alwaysShowReaderBottomBar: Boolean = true
 )
 
 /**
- * アプリ全体のテーマ適用・読書画面の上下バー常時表示などの UI 設定を永続化するヘルパー。
+ * アプリ全体のテーマ適用・読書画面の上下バー表示などの UI 設定を永続化するヘルパー。
  */
 object AppUiPrefs {
     private const val PREFS_NAME = "universal_novel_reader_ui_prefs"
@@ -22,8 +22,8 @@ object AppUiPrefs {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return AppUiSettings(
             applyThemeToApp = prefs.getBoolean(KEY_APPLY_THEME_TO_APP, true),
-            alwaysShowReaderTopBar = prefs.getBoolean(KEY_ALWAYS_SHOW_TOP_BAR, false),
-            alwaysShowReaderBottomBar = prefs.getBoolean(KEY_ALWAYS_SHOW_BOTTOM_BAR, false)
+            alwaysShowReaderTopBar = prefs.getBoolean(KEY_ALWAYS_SHOW_TOP_BAR, true),
+            alwaysShowReaderBottomBar = prefs.getBoolean(KEY_ALWAYS_SHOW_BOTTOM_BAR, true)
         )
     }
 

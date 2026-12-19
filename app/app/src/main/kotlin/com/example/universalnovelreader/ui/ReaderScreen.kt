@@ -631,7 +631,7 @@ fun ReaderScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
-                // 6. 上下バーの常時表示設定（上下それぞれ独立）
+                // 6. 上下バーの表示設定（基本表示・上下それぞれ独立して非表示に切替可）
                 Text("上下バーの表示", style = MaterialTheme.typography.labelMedium)
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
@@ -639,7 +639,14 @@ fun ReaderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("上バーを常に表示", style = MaterialTheme.typography.bodyMedium)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("上バーを常に表示", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "オフで非表示（画面中央タップで開閉）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Switch(
                         checked = appUiSettings.alwaysShowReaderTopBar,
                         onCheckedChange = { checked ->
@@ -647,12 +654,20 @@ fun ReaderScreen(
                         }
                     )
                 }
+                Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("下バーを常に表示", style = MaterialTheme.typography.bodyMedium)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("下バーを常に表示", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "オフで非表示（左右スワイプでも話移動可）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Switch(
                         checked = appUiSettings.alwaysShowReaderBottomBar,
                         onCheckedChange = { checked ->
