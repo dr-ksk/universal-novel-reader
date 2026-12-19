@@ -167,35 +167,39 @@ fun BookshelfScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // 1列目: タイトルのみ
+            // 1列目: タイトル（左） ＋ 新規追加ボタン（右）
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "万能小説 本棚",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "万能小説 本棚",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { showAddDialog = true },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "小説追加")
+                    }
+                }
             }
 
-            // 2列目: 左に新規追加(＋)、右に更新・設定・検索・並び順・昇順/降順（並び替えが一番右）
+            // 2列目: 左に更新・検索・設定、右に並び順・昇順/降順
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = { showAddDialog = true },
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "小説追加")
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
                 IconButton(
                     onClick = {
                         if (isLoading) {
@@ -218,7 +222,7 @@ fun BookshelfScreen(
                             }
                         }
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(38.dp)
                 ) {
                     if (isLoading) {
                         CircularProgressIndicator(
@@ -231,13 +235,6 @@ fun BookshelfScreen(
                 }
 
                 IconButton(
-                    onClick = { viewModel.navigateTo(Screen.Settings) },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = "設定・データ管理")
-                }
-
-                IconButton(
                     onClick = {
                         if (isSearchOpen) {
                             focusManager.clearFocus()
@@ -246,7 +243,7 @@ fun BookshelfScreen(
                             viewModel.openBookshelfSearch()
                         }
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(38.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Search,
@@ -259,16 +256,23 @@ fun BookshelfScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = { viewModel.navigateTo(Screen.Settings) },
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = "設定・データ管理")
+                }
 
-                // 並び順チップ（一番右：タップで詳細選択ボトムシート）
+                Spacer(modifier = Modifier.weight(1f))
+
+                // 並び順チップ（タップで詳細選択ボトムシート）
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.clickable { showSortSheet = true }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -290,7 +294,7 @@ fun BookshelfScreen(
 
                 IconButton(
                     onClick = { viewModel.toggleBookshelfSortDirection() },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(38.dp)
                 ) {
                     Icon(
                         imageVector = if (currentSort.direction == SortDirection.DESC) {
