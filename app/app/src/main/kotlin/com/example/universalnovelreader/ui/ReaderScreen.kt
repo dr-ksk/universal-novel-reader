@@ -749,28 +749,6 @@ img {
   margin: 16px auto;
 }
 
-.footer-nav {
-  margin-top: 48px;
-  padding-top: 24px;
-  border-top: 1px solid rgba(128, 128, 128, 0.3);
-  display: flex;
-  justify-content: space-between;
-  writing-mode: horizontal-tb;
-}
-
-.footer-nav button {
-  padding: 10px 18px;
-  font-size: 14px;
-  border: 1px solid #aaa;
-  background: transparent;
-  color: inherit;
-  border-radius: 4px;
-}
-
-.footer-nav button:disabled {
-  opacity: 0.35;
-}
-
 /* スワイプ遷移インジケーター */
 .swipe-indicator {
   position: fixed;
@@ -825,10 +803,6 @@ ${adapterCustomCss ?: ""}
     <div id="chapter-title" class="chapter-title"></div>
     <div id="episode-title" class="episode-title"></div>
     <div id="body-text"></div>
-    <div class="footer-nav">
-      <button id="btn-prev" onclick="event.stopPropagation(); window.ReaderBridge.navigatePrev();">← 前の話</button>
-      <button id="btn-next" onclick="event.stopPropagation(); window.ReaderBridge.navigateNext();">次の話 →</button>
-    </div>
   </div>
 
 <script>
@@ -845,14 +819,10 @@ window.updateContent = function(chapter, title, html, scrollProgress, hasPrev, h
   var titleEl = document.getElementById('episode-title');
   var bodyEl = document.getElementById('body-text');
   var container = document.getElementById('content-container');
-  var btnPrev = document.getElementById('btn-prev');
-  var btnNext = document.getElementById('btn-next');
 
   if (chapEl) chapEl.textContent = chapter || '';
   if (titleEl) titleEl.textContent = title || '';
   if (bodyEl) bodyEl.innerHTML = html || '';
-  if (btnPrev) btnPrev.disabled = !navState.hasPrev;
-  if (btnNext) btnNext.disabled = !navState.hasNext;
 
   if (container && slideDir) {
     container.style.transition = 'none';
